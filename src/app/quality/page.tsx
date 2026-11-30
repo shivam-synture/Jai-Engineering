@@ -1,0 +1,45 @@
+import { Suspense } from "react";
+import { connection } from "next/server";
+import {
+  getOperationalSummary,
+  listComponentParamsByIds,
+  listHydroCertificates,
+  listInspectionReports,
+} from "@/lib/dal/operations";
+import { listCustomers } from "@/lib/dal/customers";
+import { QualityClient } from "./QualityClient";
+
+async function QualityContent() {
+  await connection();
+  const [ops, reports, hydroCerts, custRes] = await Promise.all([
+    getOperationalSummary(),
+    listInspectionReports(),
+    listHydroCertificates(),
+    listCustomers(),
+  ]);
+
+  const compIds = ops.pieces
+    .map((p) => p.po_line?.component?.id)
+    .filter((id): id is string => Boolean(id));
+  const paramsByComponent = await listComponentParamsByIds(compIds);
+
+  return (
+    <QualityClient
+      pieces={ops.pieces}
+      pdiReports={reports.filter((r) => r.report_kind === "PDI")}
+      hydroCerts={hydroCerts}
+      instruments={ops.instruments}
+      customers={custRes.customers}
+      paramsByComponent={paramsByComponent}
+      source={ops.source}
+    />
+  );
+}
+
+export default function QualityPage() {
+  return (
+    <Suspense fallback={<div className="h-64 rounded-lg bg-slate-200 animate-pulse" />}>
+      <QualityContent />
+    </Suspense>
+  );
+}

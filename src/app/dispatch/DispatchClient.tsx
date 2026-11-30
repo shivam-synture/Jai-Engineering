@@ -1,0 +1,871 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import {
+  createDeliveryChallanAction,
+  createTaxInvoiceAction,
+} from "@/lib/actions/operations";
+import type {
+  CastingPieceRow,
+  DeliveryChallanRow,
+  TaxInvoiceRow,
+} from "@/lib/dal/operations";
+import type { Customer } from "@/types/erp";
+import { PrintFrame } from "@/components/PrintFrame";
+import { CompanyStamp } from "@/components/CompanyStamp";
+import { FileText, Printer, Receipt, Truck } from "lucide-react";
+
+export function DispatchClient({
+  pieces,
+  challans,
+  invoices,
+  customers,
+  source,
+}: {
+  pieces: CastingPieceRow[];
+  challans: DeliveryChallanRow[];
+  invoices: TaxInvoiceRow[];
+  customers: Customer[];
+  source: "supabase" | "preview";
+}) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+  const [tab, setTab] = useState<"challans" | "invoices">("challans");
+  const [printChallan, setPrintChallan] = useState<DeliveryChallanRow | null>(null);
+  const [printInvoice, setPrintInvoice] = useState<TaxInvoiceRow | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [okMsg, setOkMsg] = useState<string | null>(null);
+
+  const dispatchablePieces = pieces.filter(
+    (p) =>
+      p.current_status !== "DISPATCHED_BILLABLE" &&
+      p.current_status !== "RETURNED_NON_BILLABLE"
+  );
+
+  const [selectedPieceIds, setSelectedPieceIds] = useState<string[]>([]);
+  const [chForm, setChForm] = useState({
+    challan_no: "26/645",
+    challan_kind: "JOB_WORK_REGULAR" as "JOB_WORK_REGULAR" | "NON_BILLABLE_RETURN",
+    challan_date: new Date().toISOString().slice(0, 10),
+    consignee_id: customers[1]?.id ?? customers[0]?.id ?? "",
+    po_no: "",
+    po_date: "",
+    vehicle_no: "",
+    ok_qty: 0,
+    crack_qty: 0,
+    raw_code_ref: "",
+    remarks: "",
+  });
+
+  const billableChallans = challans.filter((c) => c.challan_kind === "JOB_WORK_REGULAR");
+  const [invForm, setInvForm] = useState({
+    invoice_no: "26-27/645",
+    invoice_date: new Date().toISOString().slice(0, 10),
+    challan_id: billableChallans[0]?.id ?? "",
+    customer_id: billableChallans[0]?.consignee_id ?? customers[1]?.id ?? customers[0]?.id ?? "",
+    po_no: billableChallans[0]?.po_no ?? "",
+    po_date: billableChallans[0]?.po_date ?? "",
+    hsn_code: "9988",
+    material_description: "",
+    quantity: 4,
+    rate_inr: 4285,
+    sgst_rate: 9,
+    cgst_rate: 9,
+    igst_rate: 0,
+  });
+
+  function togglePiece(id: string) {
+    const next = selectedPieceIds.includes(id)
+      ? selectedPieceIds.filter((x) => x !== id)
+      : [...selectedPieceIds, id];
+    setSelectedPieceIds(next);
+    const chosen = dispatchablePieces.filter((p) => next.includes(p.id));
+    const cracks = chosen.filter((p) => p.current_status === "CRACK_REJECTED").length;
+    const oks = chosen.length - cracks;
+    const first = chosen[0];
+    setChForm((prev) => ({
+      ...prev,
+      ok_qty: oks,
+      crack_qty: cracks,
+      po_no: prev.po_no || first?.po_line?.purchase_order?.ksb_po_no || "",
+      po_date: prev.po_date || first?.po_line?.purchase_order?.ksb_po_date || "",
+      raw_code_ref:
+        prev.raw_code_ref ||
+        first?.po_line?.raw_material_code ||
+        first?.po_line?.variant?.raw_code ||
+        "",
+    }));
+  }
+
+  function handleSelectChallanForInvoice(challanId: string) {
+    const ch = billableChallans.find((c) => c.id === challanId);
+    if (!ch) {
+      setInvForm((p) => ({ ...p, challan_id: challanId }));
+      return;
+    }
+    const firstPiece = ch.pieces?.[0]?.piece;
+    const comp = firstPiece?.po_line?.component;
+    const varnt = firstPiece?.po_line?.variant;
+    const qty = (ch.ok_qty ?? 0) + (ch.crack_qty ?? 0) || ch.pieces?.length || 1;
+    const desc = comp
+      ? `${comp.component_name.toUpperCase()} ${comp.size_label} (${varnt?.material_grade ?? "FG260"})\nDRG NO - ${comp.base_drawing_no} ${comp.drawing_rev ?? ""}\n(${varnt?.in_code ?? ""})`
+      : "JOB WORK MACHINING";
+    setInvForm((p) => ({
+      ...p,
+      challan_id: challanId,
+      customer_id: ch.consignee_id,
+      po_no: ch.po_no ?? "",
+      po_date: ch.po_date ?? "",
+      material_description: desc.trim(),
+      quantity: qty,
+      rate_inr: Number(firstPiece?.po_line?.unit_rate_inr ?? p.rate_inr),
+    }));
+  }
+
+  function handleCreateChallan(e: React.FormEvent) {
+    e.preventDefault();
+    if (selectedPieceIds.length === 0) {
+      setErr("Select at least one casting piece to dispatch.");
+      return;
+    }
+    setErr(null);
+    setOkMsg(null);
+    startTransition(async () => {
+      const res = await createDeliveryChallanAction({
+        ...chForm,
+        piece_ids: selectedPieceIds,
+      });
+      if (!res.ok) {
+        setErr(res.error || "Failed to create Delivery Challan");
+        return;
+      }
+      setOkMsg(`Delivery Challan ${chForm.challan_no} created.`);
+      setSelectedPieceIds([]);
+      router.refresh();
+    });
+  }
+
+  function handleCreateInvoice(e: React.FormEvent) {
+    e.preventDefault();
+    setErr(null);
+    setOkMsg(null);
+    startTransition(async () => {
+      const res = await createTaxInvoiceAction(invForm);
+      if (!res.ok) {
+        setErr(res.error || "Failed to create Tax Invoice");
+        return;
+      }
+      setOkMsg(`Tax Invoice ${invForm.invoice_no} generated.`);
+      router.refresh();
+    });
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          Delivery Challans (26/NNN &amp; NB-26/NNN) &amp; Tax Invoices
+        </h1>
+        <p className="text-sm text-slate-600 mt-0.5">
+          Generate Billable &amp; Non-Billable Delivery Challans and GST Tax Invoices matching Jai Engineering&apos;s printed formats.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setTab("challans");
+            setErr(null);
+            setOkMsg(null);
+          }}
+          className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
+            tab === "challans"
+              ? "bg-slate-900 text-white border-slate-900"
+              : "bg-white text-slate-700 border-slate-300"
+          }`}
+        >
+          Delivery Challans ({challans.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab("invoices");
+            setErr(null);
+            setOkMsg(null);
+          }}
+          className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
+            tab === "invoices"
+              ? "bg-slate-900 text-white border-slate-900"
+              : "bg-white text-slate-700 border-slate-300"
+          }`}
+        >
+          Tax Invoices ({invoices.length})
+        </button>
+      </div>
+
+      {err && (
+        <div className="rounded bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
+          {err}
+        </div>
+      )}
+      {okMsg && (
+        <div className="rounded bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-800">
+          {okMsg}
+        </div>
+      )}
+
+      {tab === "challans" ? (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleCreateChallan}
+            className="rounded-lg border border-slate-200 bg-white p-5 space-y-4"
+          >
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Truck className="h-4 w-4 text-emerald-600" />
+              New Delivery Challan
+            </h2>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Challan Kind</label>
+                <select
+                  value={chForm.challan_kind}
+                  onChange={(e) => {
+                    const kind = e.target.value as
+                      | "JOB_WORK_REGULAR"
+                      | "NON_BILLABLE_RETURN";
+                    setChForm((p) => ({
+                      ...p,
+                      challan_kind: kind,
+                      challan_no: kind === "NON_BILLABLE_RETURN" ? "NB-26/35" : "26/645",
+                    }));
+                  }}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  <option value="JOB_WORK_REGULAR">Billable (26/NNN)</option>
+                  <option value="NON_BILLABLE_RETURN">Non-Billable Return (NB-26/NNN)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Challan No. *</label>
+                <input
+                  required
+                  value={chForm.challan_no}
+                  onChange={(e) => setChForm((p) => ({ ...p, challan_no: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Challan Date *</label>
+                <input
+                  required
+                  type="date"
+                  value={chForm.challan_date}
+                  onChange={(e) => setChForm((p) => ({ ...p, challan_date: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Consignee *</label>
+                <select
+                  value={chForm.consignee_id}
+                  onChange={(e) => setChForm((p) => ({ ...p, consignee_id: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.company_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">P.O. No.</label>
+                <input
+                  value={chForm.po_no}
+                  onChange={(e) => setChForm((p) => ({ ...p, po_no: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">P.O. Date</label>
+                <input
+                  type="date"
+                  value={chForm.po_date}
+                  onChange={(e) => setChForm((p) => ({ ...p, po_date: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">OK Qty</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={chForm.ok_qty}
+                  onChange={(e) => setChForm((p) => ({ ...p, ok_qty: Number(e.target.value) }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Crack Qty</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={chForm.crack_qty}
+                  onChange={(e) =>
+                    setChForm((p) => ({ ...p, crack_qty: Number(e.target.value) }))
+                  }
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              {chForm.challan_kind === "NON_BILLABLE_RETURN" && (
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Raw Code</label>
+                  <input
+                    value={chForm.raw_code_ref}
+                    onChange={(e) =>
+                      setChForm((p) => ({ ...p, raw_code_ref: e.target.value }))
+                    }
+                    placeholder="IN070618"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                  />
+                </div>
+              )}
+              <div className="sm:col-span-3">
+                <label className="block font-medium text-slate-700 mb-1">
+                  Challan Note / Remarks
+                </label>
+                <input
+                  value={chForm.remarks}
+                  onChange={(e) => setChForm((p) => ({ ...p, remarks: e.target.value }))}
+                  placeholder="e.g. Found crack at outer O.D. Hence sending back as it is."
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="text-xs">
+              <div className="font-medium text-slate-700 mb-1.5">
+                Select Serialized Pieces for Challan ({dispatchablePieces.length} available):
+              </div>
+              {dispatchablePieces.length === 0 ? (
+                <div className="text-slate-500">
+                  {source === "preview"
+                    ? "Connect Supabase to dispatch castings."
+                    : "No pending castings available for dispatch."}
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {dispatchablePieces.map((p) => {
+                    const checked = selectedPieceIds.includes(p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => togglePiece(p.id)}
+                        className={`rounded border px-2.5 py-1.5 font-mono text-xs ${
+                          checked
+                            ? "bg-emerald-600 text-white border-emerald-600"
+                            : "bg-white text-slate-700 border-slate-300"
+                        }`}
+                      >
+                        Sr.No.{p.jai_serial_no} ({p.heat_no}) · {p.current_status}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={isPending}
+                className="rounded-md bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {isPending ? "Saving..." : "Issue Delivery Challan"}
+              </button>
+            </div>
+          </form>
+
+          {/* Challans List */}
+          <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <FileText className="h-4 w-4 text-emerald-600" />
+              Issued Delivery Challans ({challans.length})
+            </h3>
+            <div className="space-y-2">
+              {challans.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-bold text-slate-900">{c.challan_no}</span>{" "}
+                    <span
+                      className={`ml-1 rounded px-1.5 py-0.5 text-[10px] font-semibold border ${
+                        c.challan_kind === "NON_BILLABLE_RETURN"
+                          ? "bg-amber-50 text-amber-800 border-amber-200"
+                          : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                      }`}
+                    >
+                      {c.challan_kind === "NON_BILLABLE_RETURN" ? "NON-BILLABLE" : "BILLABLE"}
+                    </span>{" "}
+                    · {c.consignee?.company_name} · PO {c.po_no ?? "—"} · Date {c.challan_date}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPrintChallan(c)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> Print Challan
+                  </button>
+                </div>
+              ))}
+              {challans.length === 0 && (
+                <div className="text-xs text-slate-500">No Delivery Challans issued yet.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleCreateInvoice}
+            className="rounded-lg border border-slate-200 bg-white p-5 space-y-4"
+          >
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Receipt className="h-4 w-4 text-blue-600" />
+              Generate Tax Invoice (from Billable Delivery Challan)
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Billable Challan *
+                </label>
+                <select
+                  required
+                  value={invForm.challan_id}
+                  onChange={(e) => handleSelectChallanForInvoice(e.target.value)}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  <option value="">Select Challan...</option>
+                  {billableChallans.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.challan_no} ({c.challan_date}) — {c.consignee?.company_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Invoice No. *</label>
+                <input
+                  required
+                  value={invForm.invoice_no}
+                  onChange={(e) => setInvForm((p) => ({ ...p, invoice_no: e.target.value }))}
+                  placeholder="26-27/645"
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Invoice Date *</label>
+                <input
+                  required
+                  type="date"
+                  value={invForm.invoice_date}
+                  onChange={(e) => setInvForm((p) => ({ ...p, invoice_date: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">HSN Code</label>
+                <input
+                  value={invForm.hsn_code}
+                  onChange={(e) => setInvForm((p) => ({ ...p, hsn_code: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">
+                  Material Description *
+                </label>
+                <textarea
+                  required
+                  rows={2}
+                  value={invForm.material_description}
+                  onChange={(e) =>
+                    setInvForm((p) => ({ ...p, material_description: e.target.value }))
+                  }
+                  placeholder="SUCTION CASING H D A 50 (FG260)&#10;DRG NO - P25948-00 REV-15 (IN071744)"
+                  className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Quantity *</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  value={invForm.quantity}
+                  onChange={(e) =>
+                    setInvForm((p) => ({ ...p, quantity: Number(e.target.value) }))
+                  }
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Rate (INR) *</label>
+                <input
+                  required
+                  type="number"
+                  step="0.01"
+                  value={invForm.rate_inr}
+                  onChange={(e) =>
+                    setInvForm((p) => ({ ...p, rate_inr: Number(e.target.value) }))
+                  }
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">SGST %</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={invForm.sgst_rate}
+                  onChange={(e) =>
+                    setInvForm((p) => ({ ...p, sgst_rate: Number(e.target.value) }))
+                  }
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">CGST %</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={invForm.cgst_rate}
+                  onChange={(e) =>
+                    setInvForm((p) => ({ ...p, cgst_rate: Number(e.target.value) }))
+                  }
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">IGST %</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={invForm.igst_rate}
+                  onChange={(e) =>
+                    setInvForm((p) => ({ ...p, igst_rate: Number(e.target.value) }))
+                  }
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={isPending}
+                className="rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {isPending ? "Generating..." : "Create Tax Invoice"}
+              </button>
+            </div>
+          </form>
+
+          <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Generated Tax Invoices ({invoices.length})
+            </h3>
+            <div className="space-y-2">
+              {invoices.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-bold text-slate-900">{inv.invoice_no}</span> ·{" "}
+                    Challan {inv.challan?.challan_no} · {inv.customer?.company_name} · Qty{" "}
+                    {inv.quantity} · Grand Total{" "}
+                    <strong className="num">
+                      ₹{Number(inv.grand_total_inr).toLocaleString("en-IN")}
+                    </strong>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPrintInvoice(inv)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> Print Tax Invoice
+                  </button>
+                </div>
+              ))}
+              {invoices.length === 0 && (
+                <div className="text-xs text-slate-500">No Tax Invoices generated yet.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Printable Delivery Challan */}
+      <PrintFrame
+        open={Boolean(printChallan)}
+        title={`Delivery Challan — ${printChallan?.challan_no ?? ""}`}
+        onClose={() => setPrintChallan(null)}
+      >
+        {printChallan && (() => {
+          const first = printChallan.pieces?.[0]?.piece;
+          const comp = first?.po_line?.component;
+          const varnt = first?.po_line?.variant;
+          const totalQty =
+            (printChallan.ok_qty ?? 0) + (printChallan.crack_qty ?? 0) ||
+            printChallan.pieces?.length ||
+            0;
+          return (
+            <div className="space-y-3 text-xs border-2 border-slate-700 p-4">
+              <div className="text-center border-b border-slate-500 pb-2">
+                <div className="text-base font-bold uppercase tracking-wide">
+                  JAI ENGINEERING &amp; REPAIRING WORKS
+                </div>
+                <div className="text-[11px]">
+                  Works Add: Gat No.505, A/p: Palashi, Tal. Khandala, Dist. Satara - 412 801
+                </div>
+                <div className="text-[11px]">
+                  Email: jaiengineering123@rediffmail.com · Mob: 9082965176 / 9226784256
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 border border-slate-500 text-[11px]">
+                <div className="p-2 border-r border-slate-500">
+                  <div className="font-semibold">To, M/s. {printChallan.consignee?.company_name}</div>
+                  <div>{printChallan.consignee?.address_line1}</div>
+                  <div>
+                    {printChallan.consignee?.city} {printChallan.consignee?.pincode}
+                  </div>
+                </div>
+                <div className="p-2 space-y-1">
+                  <div className="font-bold text-sm">
+                    Delivery Challan{" "}
+                    {printChallan.challan_kind === "NON_BILLABLE_RETURN"
+                      ? "(NON-BILLABLE)"
+                      : ""}
+                  </div>
+                  <div>
+                    Challan No.: <strong className="font-mono">{printChallan.challan_no}</strong>{" "}
+                    · Date: <strong>{printChallan.challan_date}</strong>
+                  </div>
+                  <div>
+                    P.O.No.: <strong className="font-mono">{printChallan.po_no ?? "—"}</strong>{" "}
+                    · Date: <strong>{printChallan.po_date ?? "—"}</strong>
+                  </div>
+                </div>
+              </div>
+
+              <table className="w-full border-collapse border border-slate-500 text-xs">
+                <thead>
+                  <tr className="bg-slate-100">
+                    <th className="border border-slate-500 p-2 w-14">Sr. No.</th>
+                    <th className="border border-slate-500 p-2 text-left">Description</th>
+                    <th className="border border-slate-500 p-2 w-24 text-center">Quantity</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="border border-slate-500 p-2 text-center align-top">1</td>
+                    <td className="border border-slate-500 p-3 space-y-1.5 min-h-[160px]">
+                      <div className="font-semibold">
+                        {comp?.component_name} {comp?.size_label} ({varnt?.material_grade ?? "FG260"})
+                      </div>
+                      <div className="font-mono">
+                        {comp?.base_drawing_no} {comp?.drawing_rev}
+                      </div>
+                      <div className="font-mono">
+                        [{varnt?.in_code ?? "—"}]
+                        {printChallan.raw_code_ref ? ` Raw Code - ${printChallan.raw_code_ref}` : ""}
+                      </div>
+                      {printChallan.challan_kind === "JOB_WORK_REGULAR" ? (
+                        <div className="pt-2 space-y-0.5 font-mono">
+                          <div>OK - {printChallan.ok_qty ?? totalQty} NOS</div>
+                          {(printChallan.crack_qty ?? 0) > 0 && (
+                            <div>Crack - {printChallan.crack_qty} NOS</div>
+                          )}
+                        </div>
+                      ) : null}
+                      {printChallan.remarks && (
+                        <div className="pt-2 font-medium">Note: {printChallan.remarks}</div>
+                      )}
+                    </td>
+                    <td className="border border-slate-500 p-2 text-center align-top font-bold">
+                      {totalQty} NOS
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={2} className="border border-slate-500 p-2 text-right font-bold">
+                      GST No.: 27AAPFJ7138K1ZQ &nbsp;&nbsp;&nbsp; TOTAL
+                    </td>
+                    <td className="border border-slate-500 p-2 text-center font-bold">
+                      {totalQty} NOS
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <div className="flex justify-between pt-8 text-[11px] font-semibold">
+                <div>Receiver&apos;s Signature</div>
+                <div>For JAI ENGINEERING &amp; REPAIRING WORKS — Authorised Signature</div>
+              </div>
+            </div>
+          );
+        })()}
+      </PrintFrame>
+
+      {/* Printable Tax Invoice (INVOICE.pdf) */}
+      <PrintFrame
+        open={Boolean(printInvoice)}
+        title={`Tax Invoice — ${printInvoice?.invoice_no ?? ""}`}
+        onClose={() => setPrintInvoice(null)}
+      >
+        {printInvoice && (
+          <div className="space-y-3 text-xs">
+            <div className="text-center border-b border-slate-400 pb-2">
+              <div className="text-base font-bold uppercase">
+                JAI ENGINEERING &amp; REPAIRING WORKS
+              </div>
+              <div className="text-[11px]">
+                Gat No.505, A/P - Palshi, Shirwal, Tal. Khandala, Dist. Satara - 412801
+              </div>
+              <div className="text-[11px]">
+                Email: jaiengineering123@rediffmail.com · Mob: 9226784256 / 9082965176 · GST No.: 27AAPFJ7138K1ZQ
+              </div>
+            </div>
+
+            <div className="border border-slate-500">
+              <div className="text-center font-bold border-b border-slate-500 py-1 bg-slate-100">
+                TAX INVOICE
+              </div>
+              <div className="grid grid-cols-2 border-b border-slate-500 text-[11px]">
+                <div className="p-2 border-r border-slate-500 font-semibold">
+                  GST NO:- 27AAPFJ7138K1ZQ
+                </div>
+                <div className="p-2 font-semibold">PAN NO:- AAPFJ7138K</div>
+              </div>
+              <div className="grid grid-cols-2 border-b border-slate-500 text-[11px]">
+                <div className="p-2 border-r border-slate-500 space-y-0.5">
+                  <div className="font-bold">SOLD TO PARTY</div>
+                  <div className="font-semibold">M/s :- {printInvoice.customer?.company_name}</div>
+                  <div>{printInvoice.customer?.address_line1}</div>
+                  <div>
+                    {printInvoice.customer?.city} {printInvoice.customer?.pincode}
+                  </div>
+                  <div>GST NO:- {printInvoice.customer?.gstin ?? "—"}</div>
+                </div>
+                <div className="p-2 space-y-1">
+                  <div>
+                    INVOICE NO:- <strong className="font-mono">{printInvoice.invoice_no}</strong>{" "}
+                    · DATE:- {printInvoice.invoice_date}
+                  </div>
+                  <div>
+                    CHALLAN NO:- <strong className="font-mono">{printInvoice.challan?.challan_no}</strong>{" "}
+                    · DATE:- {printInvoice.challan?.challan_date}
+                  </div>
+                  <div>
+                    PO NO:- <strong className="font-mono">{printInvoice.po_no ?? "—"}</strong>{" "}
+                    · DATE:- {printInvoice.po_date ?? "—"}
+                  </div>
+                </div>
+              </div>
+
+              <table className="w-full border-collapse text-[11px]">
+                <thead>
+                  <tr className="border-b border-slate-500 bg-slate-50">
+                    <th className="p-1.5 border-r border-slate-500 w-12">SR. NO</th>
+                    <th className="p-1.5 border-r border-slate-500 text-left">
+                      MATERIAL DESCRIPTION
+                    </th>
+                    <th className="p-1.5 border-r border-slate-500 w-20">HSN CODE</th>
+                    <th className="p-1.5 border-r border-slate-500 w-16 text-right">QUANTITY</th>
+                    <th className="p-1.5 border-r border-slate-500 w-20 text-right">RATE</th>
+                    <th className="p-1.5 w-24 text-right">AMOUNT</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr className="border-b border-slate-500">
+                    <td className="p-2 border-r border-slate-500 text-center align-top">1</td>
+                    <td className="p-2 border-r border-slate-500 whitespace-pre-line min-h-[120px]">
+                      {printInvoice.material_description}
+                    </td>
+                    <td className="p-2 border-r border-slate-500 text-center align-top font-mono">
+                      {printInvoice.hsn_code}
+                    </td>
+                    <td className="p-2 border-r border-slate-500 text-right align-top num">
+                      {printInvoice.quantity}
+                    </td>
+                    <td className="p-2 border-r border-slate-500 text-right align-top num">
+                      {Number(printInvoice.rate_inr).toFixed(2)}
+                    </td>
+                    <td className="p-2 text-right align-top num font-semibold">
+                      {Number(printInvoice.taxable_amount_inr).toFixed(2)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <div className="grid grid-cols-2 text-[11px]">
+                <div className="p-2 border-r border-slate-500 flex flex-col justify-between">
+                  <div>
+                    <div className="font-bold">TOTAL AMOUNT IN WORDS RUPEES:-</div>
+                    <div className="mt-1 font-semibold">{printInvoice.amount_in_words}</div>
+                  </div>
+                  <div className="pt-8 font-semibold">RECEIVERS SIGNATURE</div>
+                </div>
+                <div>
+                  <div className="grid grid-cols-2 border-b border-slate-400 px-2 py-1">
+                    <span className="font-semibold">TOTAL</span>
+                    <span className="text-right num">
+                      {Number(printInvoice.taxable_amount_inr).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 border-b border-slate-400 px-2 py-1">
+                    <span>ADD: SGST {printInvoice.sgst_rate}%</span>
+                    <span className="text-right num">
+                      {Number(printInvoice.sgst_amount_inr).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 border-b border-slate-400 px-2 py-1">
+                    <span>ADD: CGST {printInvoice.cgst_rate}%</span>
+                    <span className="text-right num">
+                      {Number(printInvoice.cgst_amount_inr).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 border-b border-slate-400 px-2 py-1">
+                    <span>ADD: IGST {printInvoice.igst_rate > 0 ? `${printInvoice.igst_rate}%` : ""}</span>
+                    <span className="text-right num">
+                      {printInvoice.igst_amount_inr > 0
+                        ? Number(printInvoice.igst_amount_inr).toFixed(2)
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 border-b border-slate-500 px-2 py-1.5 font-bold bg-slate-50">
+                    <span>GRAND TOTAL</span>
+                    <span className="text-right num">
+                      {Math.round(Number(printInvoice.grand_total_inr))}
+                    </span>
+                  </div>
+                  <div className="p-2 text-right space-y-1">
+                    <div className="font-semibold">For JAI ENGINEERING &amp; REPAIRING WORK</div>
+                    <CompanyStamp label="Authorised" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </PrintFrame>
+    </div>
+  );
+}

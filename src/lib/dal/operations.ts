@@ -1,0 +1,485 @@
+import "server-only";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
+
+export interface PoBalanceRow {
+  po_line_item_id: string;
+  flow_type: "DIRECT" | "FOUNDRY_MEDIATED";
+  customer_name: string;
+  end_oem_name: string;
+  ksb_po_no: string;
+  line_item_no: string;
+  component_name: string;
+  size_label: string;
+  base_drawing_no: string;
+  material_grade: string | null;
+  in_code: string | null;
+  flange_standard: string | null;
+  ksb_ordered_qty: number;
+  qty_received_total: number;
+  qty_dispatched_billable: number;
+  qty_returned_nb: number;
+  bal_qty_at_jai: number;
+  bal_qty_from_foundry: number;
+  unit_rate_inr: number;
+  wip_amount_inr: number;
+  ksb_required_month: string | null;
+}
+
+export interface InstrumentRow {
+  id: string;
+  ident_no: string;
+  category_prefix: string;
+  description: string;
+  measuring_range: string;
+  last_cal_date: string;
+  cal_due_date: string;
+  status: string;
+}
+
+export interface CastingPieceRow {
+  id: string;
+  inward_batch_id: string;
+  po_line_item_id: string;
+  jai_serial_no: string;
+  heat_no: string;
+  po_piece_ref: string | null;
+  current_status: string;
+  repair_cycle_count: number;
+  incoming_crack_note: string | null;
+  created_at: string;
+  po_line?: {
+    id: string;
+    unit_rate_inr: number;
+    production_order_no: string | null;
+    raw_material_code: string | null;
+    purchase_order?: {
+      id: string;
+      ksb_po_no: string;
+      ksb_po_date: string | null;
+      customer_id: string;
+      end_oem_id: string;
+    } | null;
+    component?: {
+      id: string;
+      name: string;
+      size_label: string;
+      base_drawing_no: string;
+      drawing_rev: string | null;
+      pdi_format_code: string;
+      inpir_format_code: string | null;
+      hydro_test_plan: string | null;
+      hydro_hold_minutes: number;
+    } | null;
+    variant?: {
+      id: string;
+      material_grade: string;
+      in_code: string | null;
+      raw_code: string | null;
+      flange_standard: string | null;
+    } | null;
+  } | null;
+}
+
+export interface InspectionReportRow {
+  id: string;
+  report_no: string;
+  report_kind: string;
+  format_code: string;
+  po_line_item_id: string | null;
+  component_id: string;
+  customer_id: string;
+  inspection_date: string;
+  operation_start_date: string | null;
+  challan_no: string | null;
+  total_qty: number | null;
+  hydro_note: string | null;
+  crack_remarks: string | null;
+  overall_result: string;
+  created_at: string;
+  component?: {
+    name: string;
+    size_label: string;
+    base_drawing_no: string;
+    drawing_rev: string | null;
+  } | null;
+  customer?: {
+    company_name: string;
+    short_name: string;
+  } | null;
+  observations?: {
+    id: string;
+    casting_piece_id: string;
+    param_id: string;
+    observed_text: string | null;
+    observed_numeric: number | null;
+    is_pass: boolean;
+    machine_no: string | null;
+    operator_name: string | null;
+    param?: {
+      seq_no: number;
+      param_name: string;
+      instrument_code: string;
+    } | null;
+    piece?: {
+      jai_serial_no: string;
+      heat_no: string;
+      po_piece_ref: string | null;
+    } | null;
+  }[];
+}
+
+export interface HydroCertificateRow {
+  id: string;
+  certificate_no: string;
+  client_customer_id: string;
+  test_date: string;
+  witness_date: string | null;
+  test_plan_ref: string;
+  test_pressure_kgcm2: number;
+  holding_minutes: number;
+  pressure_gauge_id: string;
+  gauge_cal_date_snap: string;
+  gauge_due_date_snap: string;
+  challan_no: string | null;
+  po_no: string | null;
+  po_qty: number | null;
+  temperature: string;
+  test_medium: string;
+  remarks: string;
+  ok_qty: number | null;
+  leakage_qty: number;
+  overall_result: string;
+  client?: {
+    company_name: string;
+    address_line1: string | null;
+    address_line2: string | null;
+    city: string | null;
+    pincode: string | null;
+  } | null;
+  gauge?: {
+    ident_no: string;
+    measuring_range: string;
+  } | null;
+  pieces?: {
+    piece_result: string;
+    piece?: {
+      id: string;
+      jai_serial_no: string;
+      heat_no: string;
+      po_line?: {
+        component?: {
+          name: string;
+          size_label: string;
+          base_drawing_no: string;
+          drawing_rev: string | null;
+        } | null;
+        variant?: {
+          material_grade: string;
+          in_code: string | null;
+        } | null;
+      } | null;
+    } | null;
+  }[];
+}
+
+export interface DeliveryChallanRow {
+  id: string;
+  challan_no: string;
+  challan_kind: "JOB_WORK_REGULAR" | "NON_BILLABLE_RETURN";
+  challan_date: string;
+  consignee_id: string;
+  po_no: string | null;
+  po_date: string | null;
+  vehicle_no: string | null;
+  ok_qty: number | null;
+  crack_qty: number;
+  raw_code_ref: string | null;
+  remarks: string | null;
+  created_at: string;
+  consignee?: {
+    id: string;
+    company_name: string;
+    address_line1: string | null;
+    address_line2: string | null;
+    city: string | null;
+    pincode: string | null;
+    gstin: string | null;
+  } | null;
+  pieces?: {
+    piece?: {
+      id: string;
+      jai_serial_no: string;
+      heat_no: string;
+      current_status: string;
+      po_line?: {
+        unit_rate_inr: number;
+        component?: {
+          name: string;
+          size_label: string;
+          base_drawing_no: string;
+          drawing_rev: string | null;
+        } | null;
+        variant?: {
+          material_grade: string;
+          in_code: string | null;
+          raw_code: string | null;
+        } | null;
+      } | null;
+    } | null;
+  }[];
+}
+
+export interface TaxInvoiceRow {
+  id: string;
+  invoice_no: string;
+  invoice_date: string;
+  challan_id: string;
+  customer_id: string;
+  po_no: string | null;
+  po_date: string | null;
+  hsn_code: string;
+  material_description: string;
+  quantity: number;
+  rate_inr: number;
+  taxable_amount_inr: number;
+  sgst_rate: number;
+  cgst_rate: number;
+  igst_rate: number;
+  sgst_amount_inr: number;
+  cgst_amount_inr: number;
+  igst_amount_inr: number;
+  grand_total_inr: number;
+  amount_in_words: string | null;
+  challan?: {
+    challan_no: string;
+    challan_date: string;
+  } | null;
+  customer?: {
+    company_name: string;
+    address_line1: string | null;
+    address_line2: string | null;
+    city: string | null;
+    pincode: string | null;
+    gstin: string | null;
+  } | null;
+}
+
+export async function getOperationalSummary() {
+  if (!isSupabaseConfigured()) {
+    return {
+      source: "preview" as const,
+      poBalances: [] as PoBalanceRow[],
+      instruments: [] as InstrumentRow[],
+      pieces: [] as CastingPieceRow[],
+      counts: {
+        customers: 5,
+        components: 388,
+        openPoLines: 0,
+        balQtyAtJai: 0,
+        balFromFoundry: 0,
+        wipValueInr: 0,
+      },
+    };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    return {
+      source: "preview" as const,
+      poBalances: [] as PoBalanceRow[],
+      instruments: [] as InstrumentRow[],
+      pieces: [] as CastingPieceRow[],
+      counts: {
+        customers: 0,
+        components: 0,
+        openPoLines: 0,
+        balQtyAtJai: 0,
+        balFromFoundry: 0,
+        wipValueInr: 0,
+      },
+    };
+  }
+
+  const [
+    { count: custCount },
+    { count: compCount },
+    { data: balances },
+    { data: instruments },
+    { data: pieces },
+  ] = await Promise.all([
+    supabase.from("customers").select("*", { count: "exact", head: true }).eq("is_active", true),
+    supabase.from("components").select("*", { count: "exact", head: true }).eq("is_active", true),
+    supabase.from("v_po_dual_balance").select("*").order("ksb_required_month", { ascending: true }).limit(100),
+    supabase.from("instruments").select("*").order("ident_no", { ascending: true }).limit(60),
+    supabase
+      .from("casting_pieces")
+      .select(
+        `
+        id, inward_batch_id, po_line_item_id, jai_serial_no, heat_no, po_piece_ref,
+        current_status, repair_cycle_count, incoming_crack_note, created_at,
+        po_line:po_line_items(
+          id, unit_rate_inr, production_order_no, raw_material_code,
+          purchase_order:purchase_orders(id, ksb_po_no, ksb_po_date, customer_id, end_oem_id),
+          component:components(id, name, size_label, base_drawing_no, drawing_rev, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
+          variant:component_variants(id, material_grade, in_code, raw_code, flange_standard)
+        )
+      `
+      )
+      .order("created_at", { ascending: false })
+      .limit(200),
+  ]);
+
+  const rows = (balances ?? []) as PoBalanceRow[];
+  const balQtyAtJai = rows.reduce((acc, r) => acc + (r.bal_qty_at_jai || 0), 0);
+  const balFromFoundry = rows.reduce((acc, r) => acc + (r.bal_qty_from_foundry || 0), 0);
+  const wipValueInr = rows.reduce((acc, r) => acc + Number(r.wip_amount_inr || 0), 0);
+
+  return {
+    source: "supabase" as const,
+    poBalances: rows,
+    instruments: (instruments ?? []) as InstrumentRow[],
+    pieces: (pieces ?? []) as unknown as CastingPieceRow[],
+    counts: {
+      customers: custCount ?? 0,
+      components: compCount ?? 0,
+      openPoLines: rows.length,
+      balQtyAtJai,
+      balFromFoundry,
+      wipValueInr,
+    },
+  };
+}
+
+export async function listInspectionReports(): Promise<InspectionReportRow[]> {
+  if (!isSupabaseConfigured()) return [];
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return [];
+
+  const { data } = await supabase
+    .from("inspection_reports")
+    .select(
+      `
+      *,
+      component:components(name, size_label, base_drawing_no, drawing_rev),
+      customer:customers(company_name, short_name),
+      observations:inspection_observations(
+        id, casting_piece_id, param_id, observed_text, observed_numeric, is_pass, machine_no, operator_name,
+        param:component_inspection_params(seq_no, param_name, instrument_code),
+        piece:casting_pieces(jai_serial_no, heat_no, po_piece_ref)
+      )
+    `
+    )
+    .order("created_at", { ascending: false })
+    .limit(40);
+
+  return (data ?? []) as unknown as InspectionReportRow[];
+}
+
+export async function listHydroCertificates(): Promise<HydroCertificateRow[]> {
+  if (!isSupabaseConfigured()) return [];
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return [];
+
+  const { data } = await supabase
+    .from("hydro_certificates")
+    .select(
+      `
+      *,
+      client:customers(company_name, address_line1, address_line2, city, pincode),
+      gauge:instruments(ident_no, measuring_range),
+      pieces:hydro_certificate_pieces(
+        piece_result,
+        piece:casting_pieces(
+          id, jai_serial_no, heat_no,
+          po_line:po_line_items(
+            component:components(name, size_label, base_drawing_no, drawing_rev),
+            variant:component_variants(material_grade, in_code)
+          )
+        )
+      )
+    `
+    )
+    .order("created_at", { ascending: false })
+    .limit(40);
+
+  return (data ?? []) as unknown as HydroCertificateRow[];
+}
+
+export async function listDispatchDocuments(): Promise<{
+  challans: DeliveryChallanRow[];
+  invoices: TaxInvoiceRow[];
+}> {
+  if (!isSupabaseConfigured()) return { challans: [], invoices: [] };
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { challans: [], invoices: [] };
+
+  const [{ data: challans }, { data: invoices }] = await Promise.all([
+    supabase
+      .from("delivery_challans")
+      .select(
+        `
+        *,
+        consignee:customers(id, company_name, address_line1, address_line2, city, pincode, gstin),
+        pieces:delivery_challan_pieces(
+          piece:casting_pieces(
+            id, jai_serial_no, heat_no, current_status,
+            po_line:po_line_items(
+              unit_rate_inr,
+              component:components(name, size_label, base_drawing_no, drawing_rev),
+              variant:component_variants(material_grade, in_code, raw_code)
+            )
+          )
+        )
+      `
+      )
+      .order("created_at", { ascending: false })
+      .limit(40),
+    supabase
+      .from("tax_invoices")
+      .select(
+        `
+        *,
+        challan:delivery_challans(challan_no, challan_date),
+        customer:customers(company_name, address_line1, address_line2, city, pincode, gstin)
+      `
+      )
+      .order("created_at", { ascending: false })
+      .limit(40),
+  ]);
+
+  return {
+    challans: (challans ?? []) as unknown as DeliveryChallanRow[],
+    invoices: (invoices ?? []) as unknown as TaxInvoiceRow[],
+  };
+}
+
+export interface ComponentParamRow {
+  id: string;
+  component_id: string;
+  seq_no: number;
+  param_name: string;
+  instrument_code: string;
+}
+
+export async function listComponentParamsByIds(
+  componentIds: string[]
+): Promise<Record<string, ComponentParamRow[]>> {
+  if (!isSupabaseConfigured() || componentIds.length === 0) return {};
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return {};
+
+  const unique = Array.from(new Set(componentIds));
+  const { data } = await supabase
+    .from("component_inspection_params")
+    .select("id, component_id, seq_no, param_name, instrument_code")
+    .in("component_id", unique)
+    .order("seq_no", { ascending: true });
+
+  const map: Record<string, ComponentParamRow[]> = {};
+  for (const row of (data ?? []) as ComponentParamRow[]) {
+    if (!map[row.component_id]) map[row.component_id] = [];
+    map[row.component_id].push(row);
+  }
+  return map;
+}
