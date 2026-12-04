@@ -26,6 +26,45 @@ export interface PoBalanceRow {
   ksb_required_month: string | null;
 }
 
+export interface PoLineDetailRow {
+  id: string;
+  purchase_order_id: string;
+  line_item_no: string;
+  component_id: string;
+  variant_id: string | null;
+  ksb_ordered_qty: number;
+  unit_rate_inr: number;
+  ksb_required_month: string | null;
+  delivery_date: string | null;
+  production_order_no: string | null;
+  raw_material_code: string | null;
+  inspection_info: string | null;
+  flange_drg_no: string | null;
+  hydro_plan_ref: string | null;
+  material_wt_kg: number | null;
+  product_code: string | null;
+  jsons_po_seq_no: string | null;
+  draw_ref_no: string | null;
+  ksb_despatch_month: string | null;
+  flange_confirmed: boolean;
+  flange_standard_override: string | null;
+  remarks: string | null;
+  purchase_order?: {
+    id: string;
+    flow_type: "DIRECT" | "FOUNDRY_MEDIATED";
+    customer_id: string;
+    end_oem_id: string;
+    ksb_po_no: string;
+    ksb_po_date: string | null;
+    foundry_po_ref: string | null;
+    payment_terms: string | null;
+    delivery_terms: string | null;
+    buyer_contact_name: string | null;
+    priority: "NORMAL" | "P1" | "P2" | "P3" | "URGENT";
+    remarks: string | null;
+  } | null;
+}
+
 export interface InstrumentRow {
   id: string;
   ident_no: string;
@@ -44,6 +83,7 @@ export interface CastingPieceRow {
   jai_serial_no: string;
   heat_no: string;
   po_piece_ref: string | null;
+  jsons_po_seq_ref: string | null;
   current_status: string;
   repair_cycle_count: number;
   incoming_crack_note: string | null;
@@ -53,8 +93,12 @@ export interface CastingPieceRow {
     unit_rate_inr: number;
     production_order_no: string | null;
     raw_material_code: string | null;
+    product_code: string | null;
+    jsons_po_seq_no: string | null;
+    draw_ref_no: string | null;
     purchase_order?: {
       id: string;
+      flow_type: "DIRECT" | "FOUNDRY_MEDIATED";
       ksb_po_no: string;
       ksb_po_date: string | null;
       customer_id: string;
@@ -125,6 +169,7 @@ export interface InspectionReportRow {
       jai_serial_no: string;
       heat_no: string;
       po_piece_ref: string | null;
+      jsons_po_seq_ref: string | null;
     } | null;
   }[];
 }
@@ -191,6 +236,9 @@ export interface DeliveryChallanRow {
   consignee_id: string;
   po_no: string | null;
   po_date: string | null;
+  jsons_po_no: string | null;
+  product_code: string | null;
+  draw_ref_no: string | null;
   vehicle_no: string | null;
   ok_qty: number | null;
   crack_qty: number;
@@ -238,6 +286,9 @@ export interface TaxInvoiceRow {
   customer_id: string;
   po_no: string | null;
   po_date: string | null;
+  ksb_po_no: string | null;
+  product_code: string | null;
+  draw_ref_no: string | null;
   hsn_code: string;
   material_description: string;
   quantity: number;
@@ -270,6 +321,7 @@ export async function getOperationalSummary() {
     return {
       source: "preview" as const,
       poBalances: [] as PoBalanceRow[],
+      poLineDetails: [] as PoLineDetailRow[],
       instruments: [] as InstrumentRow[],
       pieces: [] as CastingPieceRow[],
       counts: {
@@ -288,6 +340,7 @@ export async function getOperationalSummary() {
     return {
       source: "preview" as const,
       poBalances: [] as PoBalanceRow[],
+      poLineDetails: [] as PoLineDetailRow[],
       instruments: [] as InstrumentRow[],
       pieces: [] as CastingPieceRow[],
       counts: {
@@ -305,22 +358,39 @@ export async function getOperationalSummary() {
     { count: custCount },
     { count: compCount },
     { data: balances },
+    { data: poLineDetails },
     { data: instruments },
     { data: pieces },
   ] = await Promise.all([
     supabase.from("customers").select("*", { count: "exact", head: true }).eq("is_active", true),
     supabase.from("components").select("*", { count: "exact", head: true }).eq("is_active", true),
     supabase.from("v_po_dual_balance").select("*").order("ksb_required_month", { ascending: true }).limit(100),
+    supabase
+      .from("po_line_items")
+      .select(
+        `
+        id, purchase_order_id, line_item_no, component_id, variant_id, ksb_ordered_qty,
+        unit_rate_inr, ksb_required_month, delivery_date, production_order_no, raw_material_code,
+        inspection_info, flange_drg_no, hydro_plan_ref, material_wt_kg, product_code,
+        jsons_po_seq_no, draw_ref_no, ksb_despatch_month, flange_confirmed, flange_standard_override, remarks,
+        purchase_order:purchase_orders(
+          id, flow_type, customer_id, end_oem_id, ksb_po_no, ksb_po_date, foundry_po_ref,
+          payment_terms, delivery_terms, buyer_contact_name, priority, remarks
+        )
+      `
+      )
+      .order("created_at", { ascending: false })
+      .limit(120),
     supabase.from("instruments").select("*").order("ident_no", { ascending: true }).limit(60),
     supabase
       .from("casting_pieces")
       .select(
         `
-        id, inward_batch_id, po_line_item_id, jai_serial_no, heat_no, po_piece_ref,
+        id, inward_batch_id, po_line_item_id, jai_serial_no, heat_no, po_piece_ref, jsons_po_seq_ref,
         current_status, repair_cycle_count, incoming_crack_note, created_at,
         po_line:po_line_items(
-          id, unit_rate_inr, production_order_no, raw_material_code,
-          purchase_order:purchase_orders(id, ksb_po_no, ksb_po_date, customer_id, end_oem_id),
+          id, unit_rate_inr, production_order_no, raw_material_code, product_code, jsons_po_seq_no, draw_ref_no,
+          purchase_order:purchase_orders(id, flow_type, ksb_po_no, ksb_po_date, customer_id, end_oem_id),
           component:components(id, name, size_label, base_drawing_no, drawing_rev, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
           variant:component_variants(id, material_grade, in_code, raw_code, flange_standard)
         )
@@ -338,6 +408,7 @@ export async function getOperationalSummary() {
   return {
     source: "supabase" as const,
     poBalances: rows,
+    poLineDetails: (poLineDetails ?? []) as unknown as PoLineDetailRow[],
     instruments: (instruments ?? []) as InstrumentRow[],
     pieces: (pieces ?? []) as unknown as CastingPieceRow[],
     counts: {
@@ -366,7 +437,7 @@ export async function listInspectionReports(): Promise<InspectionReportRow[]> {
       observations:inspection_observations(
         id, casting_piece_id, param_id, observed_text, observed_numeric, is_pass, machine_no, operator_name,
         param:component_inspection_params(seq_no, param_name, instrument_code),
-        piece:casting_pieces(jai_serial_no, heat_no, po_piece_ref)
+        piece:casting_pieces(jai_serial_no, heat_no, po_piece_ref, jsons_po_seq_ref)
       )
     `
     )
@@ -482,4 +553,72 @@ export async function listComponentParamsByIds(
     map[row.component_id].push(row);
   }
   return map;
+}
+
+export interface LptPieceEntry {
+  part_name: string;
+  material_grade: string;
+  qty: string;
+  heat_no: string;
+  exam_date: string;
+  result: string;
+}
+
+export interface LptCertificateRow {
+  id: string;
+  certificate_no: string;
+  format_code: string;
+  client_customer_id: string;
+  po_sequence_no: string | null;
+  ksb_po_no: string | null;
+  our_challan_no: string | null;
+  total_qty: number | null;
+  test_date: string;
+  procedure_ref: string;
+  cleaner_make: string | null;
+  cleaner_batch: string | null;
+  cleaner_mfg: string | null;
+  cleaner_expiry: string | null;
+  penetrant_make: string | null;
+  penetrant_batch: string | null;
+  penetrant_mfg: string | null;
+  penetrant_expiry: string | null;
+  developer_make: string | null;
+  developer_batch: string | null;
+  developer_mfg: string | null;
+  developer_expiry: string | null;
+  penetration_time: string | null;
+  bleed_out_time: string | null;
+  temperature: string | null;
+  acceptance_standard: string | null;
+  component_status: string | null;
+  examination_area: string | null;
+  ndt_level2_cert_ref: string | null;
+  pieces_json: LptPieceEntry[];
+  client?: {
+    company_name: string;
+    address_line1: string | null;
+    address_line2: string | null;
+    city: string | null;
+    pincode: string | null;
+  } | null;
+}
+
+export async function listLptCertificates(): Promise<LptCertificateRow[]> {
+  if (!isSupabaseConfigured()) return [];
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return [];
+
+  const { data } = await supabase
+    .from("lpt_certificates")
+    .select(
+      `
+      *,
+      client:customers(company_name, address_line1, address_line2, city, pincode)
+    `
+    )
+    .order("created_at", { ascending: false })
+    .limit(40);
+
+  return (data ?? []) as unknown as LptCertificateRow[];
 }

@@ -76,7 +76,7 @@ export function ComponentsClient({
       }
     });
     if (!("page" in updates)) next.delete("page");
-    router.push(`/components?${next.toString()}`);
+    router.push(`/dashboard/components?${next.toString()}`);
   }
 
   function handleSearchSubmit(e: React.FormEvent) {
@@ -427,8 +427,8 @@ function FragmentRow({
                     <thead className="bg-slate-100 text-slate-600 text-left">
                       <tr>
                         <th className="p-2">Material</th>
-                        <th className="p-2">Class</th>
                         <th className="p-2">IN Code</th>
+                        <th className="p-2">Flange</th>
                         <th className="p-2">Hydro (kg/cm²)</th>
                         <th className="p-2">Rate ₹</th>
                       </tr>
@@ -437,8 +437,8 @@ function FragmentRow({
                       {variants.map((v) => (
                         <tr key={v.id}>
                           <td className="p-2 font-medium">{v.material_grade}</td>
-                          <td className="p-2">{v.quality_class || "—"}</td>
                           <td className="p-2 font-mono">{v.in_code || "—"}</td>
+                          <td className="p-2">{v.flange_standard || "—"}</td>
                           <td className="p-2 num">{v.hydro_pressure_kgcm2 ?? "—"}</td>
                           <td className="p-2 num">₹{v.job_work_rate_inr}</td>
                         </tr>

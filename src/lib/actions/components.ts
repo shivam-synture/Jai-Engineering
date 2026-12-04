@@ -90,6 +90,43 @@ async function insertSingleComponentTx(
   return comp as ComponentRecord;
 }
 
+function formatComponentZodIssues(issues: { path: PropertyKey[]; message: string }[]): {
+  summary: string;
+  fieldErrors: Record<string, string[]>;
+} {
+  const fieldErrors: Record<string, string[]> = {};
+  const details: string[] = [];
+
+  for (const issue of issues) {
+    const topKey = String(issue.path[0] ?? "general");
+    let msg = issue.message;
+    if (issue.path.length > 1) {
+      const idx = typeof issue.path[1] === "number" ? `#${issue.path[1] + 1}` : String(issue.path[1]);
+      const sub = issue.path.slice(2).map(String).join(".");
+      const prefix =
+        topKey === "variants"
+          ? `Variant ${idx}`
+          : topKey === "inspection_params"
+            ? `Param ${idx}`
+            : `${topKey} ${idx}`;
+      msg = sub ? `${prefix} (${sub}): ${issue.message}` : `${prefix}: ${issue.message}`;
+    } else {
+      msg = `${topKey}: ${issue.message}`;
+    }
+    if (!fieldErrors[topKey]) fieldErrors[topKey] = [];
+    fieldErrors[topKey].push(msg);
+    if (details.length < 4) details.push(msg);
+  }
+
+  return {
+    summary:
+      details.length > 0
+        ? `Please fix highlighted component specification errors: ${details.join(" | ")}`
+        : "Please fix highlighted component specification errors.",
+    fieldErrors,
+  };
+}
+
 export async function createComponentAction(
   payload: unknown
 ): Promise<ActionResult<ComponentRecord>> {
@@ -114,10 +151,11 @@ export async function createComponentAction(
 
   const parsed = componentInputSchema.safeParse(payload);
   if (!parsed.success) {
+    const formatted = formatComponentZodIssues(parsed.error.issues);
     return {
       ok: false,
-      error: "Please fix highlighted component specification errors.",
-      fieldErrors: parsed.error.flatten().fieldErrors,
+      error: formatted.summary,
+      fieldErrors: formatted.fieldErrors,
     };
   }
 
@@ -126,8 +164,8 @@ export async function createComponentAction(
 
   try {
     const created = await insertSingleComponentTx(supabase, parsed.data, actorId);
-    revalidatePath("/components");
-    revalidatePath("/");
+    revalidatePath("/dashboard/components");
+    revalidatePath("/dashboard");
     return { ok: true, data: created };
   } catch (e) {
     return { ok: false, error: (e as Error).message };
@@ -174,8 +212,8 @@ export async function createBulkComponentsAction(
       const comp = await insertSingleComponentTx(supabase, item, actorId);
       createdIds.push(comp.id);
     }
-    revalidatePath("/components");
-    revalidatePath("/");
+    revalidatePath("/dashboard/components");
+    revalidatePath("/dashboard");
     return { ok: true, data: { createdCount: createdIds.length, ids: createdIds } };
   } catch (e) {
     // Clean up partial batch if failure occurred mid-batch
@@ -205,10 +243,11 @@ export async function updateComponentAction(
 
   const parsed = componentInputSchema.safeParse(payload);
   if (!parsed.success) {
+    const formatted = formatComponentZodIssues(parsed.error.issues);
     return {
       ok: false,
-      error: "Please fix highlighted component specification errors.",
-      fieldErrors: parsed.error.flatten().fieldErrors,
+      error: formatted.summary,
+      fieldErrors: formatted.fieldErrors,
     };
   }
 
@@ -273,8 +312,8 @@ export async function updateComponentAction(
     if (pErr) return { ok: false, error: pErr.message };
   }
 
-  revalidatePath("/components");
-  revalidatePath(`/components/${id}`);
+  revalidatePath("/dashboard/components");
+  revalidatePath(`/dashboard/components/${id}`);
   return { ok: true, data: updated as ComponentRecord };
 }
 
@@ -294,6 +333,6 @@ export async function deleteComponentAction(id: string): Promise<ActionResult> {
   const { error } = await supabase.from("components").delete().eq("id", id);
   if (error) return { ok: false, error: formatComponentDbError(error) };
 
-  revalidatePath("/components");
+  revalidatePath("/dashboard/components");
   return { ok: true };
 }

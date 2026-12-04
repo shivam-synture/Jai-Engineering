@@ -182,15 +182,25 @@ export const purchaseOrderCreateSchema = z.object({
   flange_drg_no: z.string().trim().max(48).optional().nullable(),
   hydro_plan_ref: z.string().trim().max(80).optional().nullable(),
   material_wt_kg: z.coerce.number().min(0).optional().nullable(),
+  product_code: z.string().trim().max(60).optional().nullable(),
+  jsons_po_seq_no: z.string().trim().max(60).optional().nullable(),
+  draw_ref_no: z.string().trim().max(60).optional().nullable(),
+  ksb_despatch_month: z.string().trim().max(40).optional().nullable(),
   flange_confirmed: z.boolean().default(true),
   flange_standard_override: z.string().trim().max(80).optional().nullable(),
   remarks: z.string().trim().max(500).optional().nullable(),
+});
+
+export const purchaseOrderUpdateSchema = purchaseOrderCreateSchema.extend({
+  purchase_order_id: z.string().uuid("Purchase Order ID required"),
+  po_line_item_id: z.string().uuid("PO Line Item ID required"),
 });
 
 export const inwardPieceItemSchema = z.object({
   jai_serial_no: z.string().trim().min(1, "Job Sr. No. required").max(32),
   heat_no: z.string().trim().min(1, "Heat Code required").max(48),
   po_piece_ref: z.string().trim().max(48).optional().nullable(),
+  jsons_po_seq_ref: z.string().trim().max(60).optional().nullable(),
   incoming_crack: z.boolean().default(false),
   incoming_crack_note: z.string().trim().max(240).optional().nullable(),
 });
@@ -201,6 +211,11 @@ export const inwardBatchCreateSchema = z.object({
   inward_challan_date: z.string().min(4, "Inward Challan Date required"),
   received_date: z.string().min(4, "Received Date required"),
   ksb_batch_ref: z.string().trim().max(48).optional().nullable(),
+  jsons_dc_no: z.string().trim().max(60).optional().nullable(),
+  jsons_dc_date: z.string().optional().nullable(),
+  goods_value_inr: z.coerce.number().min(0).optional().nullable(),
+  nature_of_processing: z.string().trim().max(180).optional().nullable(),
+  expected_duration_days: z.coerce.number().int().min(1).optional().nullable(),
   pieces: z.array(inwardPieceItemSchema).min(1, "Add at least one serialized piece"),
 });
 
@@ -256,6 +271,9 @@ export const deliveryChallanCreateSchema = z.object({
   consignee_id: z.string().uuid("Select consignee"),
   po_no: z.string().trim().max(48).optional().nullable(),
   po_date: z.string().optional().nullable(),
+  jsons_po_no: z.string().trim().max(120).optional().nullable(),
+  product_code: z.string().trim().max(60).optional().nullable(),
+  draw_ref_no: z.string().trim().max(60).optional().nullable(),
   vehicle_no: z.string().trim().max(32).optional().nullable(),
   ok_qty: z.coerce.number().int().min(0).default(0),
   crack_qty: z.coerce.number().int().min(0).default(0),
@@ -271,6 +289,9 @@ export const taxInvoiceCreateSchema = z.object({
   customer_id: z.string().uuid("Select Sold-To Customer"),
   po_no: z.string().trim().max(48).optional().nullable(),
   po_date: z.string().optional().nullable(),
+  ksb_po_no: z.string().trim().max(120).optional().nullable(),
+  product_code: z.string().trim().max(60).optional().nullable(),
+  draw_ref_no: z.string().trim().max(60).optional().nullable(),
   hsn_code: z.string().trim().min(2).max(16).default("9988"),
   material_description: z.string().trim().min(2),
   quantity: z.coerce.number().int().min(1),
@@ -278,4 +299,44 @@ export const taxInvoiceCreateSchema = z.object({
   sgst_rate: z.coerce.number().min(0).max(28).default(9),
   cgst_rate: z.coerce.number().min(0).max(28).default(9),
   igst_rate: z.coerce.number().min(0).max(28).default(0),
+});
+
+export const lptPieceRowSchema = z.object({
+  part_name: z.string().trim().min(1),
+  material_grade: z.string().trim().min(1),
+  qty: z.string().trim().default("1 NO"),
+  heat_no: z.string().trim().min(1),
+  exam_date: z.string().trim().min(1),
+  result: z.string().trim().default("OK"),
+});
+
+export const lptCertificateCreateSchema = z.object({
+  certificate_no: z.string().trim().min(3, "Certificate No required").max(60),
+  client_customer_id: z.string().uuid("Select client"),
+  po_sequence_no: z.string().trim().max(120).optional().nullable(),
+  ksb_po_no: z.string().trim().max(120).optional().nullable(),
+  our_challan_no: z.string().trim().max(60).optional().nullable(),
+  total_qty: z.coerce.number().int().min(1).default(1),
+  test_date: z.string().min(4),
+  procedure_ref: z.string().trim().max(80).default("QN 1110005"),
+  cleaner_make: z.string().trim().max(80).default("P-Met Flawcheck"),
+  cleaner_batch: z.string().trim().max(60).default("OX-05-53643"),
+  cleaner_mfg: z.string().trim().max(40).default("JAN 2026"),
+  cleaner_expiry: z.string().trim().max(40).default("JAN 2028"),
+  penetrant_make: z.string().trim().max(80).default("P-Met Flawcheck"),
+  penetrant_batch: z.string().trim().max(60).default("OX-17-42906"),
+  penetrant_mfg: z.string().trim().max(40).default("DEC 2026"),
+  penetrant_expiry: z.string().trim().max(40).default("DEC 2027"),
+  developer_make: z.string().trim().max(80).default("P-Met Flawcheck"),
+  developer_batch: z.string().trim().max(60).default("OX-05-49037"),
+  developer_mfg: z.string().trim().max(40).default("JAN 2026"),
+  developer_expiry: z.string().trim().max(40).default("JAN 2028"),
+  penetration_time: z.string().trim().max(60).default("10 - 15 Minutes"),
+  bleed_out_time: z.string().trim().max(60).default("10 Minutes (Minimum)"),
+  temperature: z.string().trim().max(60).default("Ambient 30°C"),
+  acceptance_standard: z.string().trim().max(40).default("SS"),
+  component_status: z.string().trim().max(80).default("Finish Machined"),
+  examination_area: z.string().trim().max(80).default("Machined Surface"),
+  ndt_level2_cert_ref: z.string().trim().max(80).default("SVTECPL/NDT/01115"),
+  pieces_json: z.array(lptPieceRowSchema).min(1, "Add at least one piece row"),
 });

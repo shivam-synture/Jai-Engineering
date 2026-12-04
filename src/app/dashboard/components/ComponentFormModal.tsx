@@ -42,7 +42,30 @@ interface ParamDraft {
   applies_to_pdi: boolean;
 }
 
-const INSTRUMENTS = ["VC", "OM", "BG", "DV", "IM", "MM", "HG", "GAUGE", "VISUAL", "SR", "SP"];
+const INSTRUMENTS = [
+  "",
+  "VC",
+  "DV",
+  "GAUGE",
+  "DG",
+  "TPG",
+  "IC",
+  "IM",
+  "OM",
+  "BG",
+  "MM",
+  "HG",
+  "VD",
+  "VERNIER",
+  "DIAL GAUGE",
+  "THREAD GAUGE",
+  "SNAP GAUGE",
+  "PLUG GAUGE",
+  "SLIP GAUGE",
+  "VISUAL",
+  "SR",
+  "SP",
+];
 const CONN_OPTIONS = ["A", "A+B", "A+D", "A+E", "A+B+D", "A+B+E", "A+B+C+D", "IV"];
 
 export function ComponentFormModal({
@@ -64,6 +87,7 @@ export function ComponentFormModal({
   const [isPending, startTransition] = useTransition();
   const [tab, setTab] = useState<"specs" | "variants" | "execution" | "params">("specs");
   const [err, setErr] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
 
   const [form, setForm] = useState({
     catalog_code:
@@ -107,48 +131,48 @@ export function ComponentFormModal({
   const [variants, setVariants] = useState<VariantDraft[]>(
     initialComponent?.variants?.length
       ? initialComponent.variants.map((v) => ({
-          variant_label: v.variant_label ?? "",
-          material_grade: v.material_grade,
-          quality_class: v.quality_class ?? "CL2B",
-          in_code: v.in_code ?? "",
-          raw_code: v.raw_code ?? "",
-          pattern_code: v.pattern_code ?? "",
-          flange_standard: v.flange_standard ?? "",
-          hydro_pressure_kgcm2: v.hydro_pressure_kgcm2 != null ? String(v.hydro_pressure_kgcm2) : "",
-          job_work_rate_inr: String(v.job_work_rate_inr ?? 0),
-          is_active: v.is_active,
-        }))
+        variant_label: v.variant_label ?? "",
+        material_grade: v.material_grade,
+        quality_class: v.quality_class ?? "CL2B",
+        in_code: v.in_code ?? "",
+        raw_code: v.raw_code ?? "",
+        pattern_code: v.pattern_code ?? "",
+        flange_standard: v.flange_standard ?? "",
+        hydro_pressure_kgcm2: v.hydro_pressure_kgcm2 != null ? String(v.hydro_pressure_kgcm2) : "",
+        job_work_rate_inr: String(v.job_work_rate_inr ?? 0),
+        is_active: v.is_active,
+      }))
       : [
-          {
-            variant_label: "WCB / ASME 150# RF",
-            material_grade: "WCB",
-            quality_class: "CL2B",
-            in_code: "",
-            raw_code: "",
-            pattern_code: "",
-            flange_standard: "ASME B16.5 CLASS 150 RF",
-            hydro_pressure_kgcm2: "",
-            job_work_rate_inr: "0",
-            is_active: true,
-          },
-        ]
+        {
+          variant_label: "WCB / ASME 150# RF",
+          material_grade: "WCB",
+          quality_class: "CL2B",
+          in_code: "",
+          raw_code: "",
+          pattern_code: "",
+          flange_standard: "ASME B16.5 CLASS 150 RF",
+          hydro_pressure_kgcm2: "",
+          job_work_rate_inr: "0",
+          is_active: true,
+        },
+      ]
   );
 
   const [params, setParams] = useState<ParamDraft[]>(
     initialComponent?.inspection_params?.length
       ? initialComponent.inspection_params.map((p, idx) => ({
-          seq_no: p.seq_no || idx + 1,
-          param_name: p.param_name,
-          feature_group: p.feature_group,
-          nominal_value: p.nominal_value != null ? String(p.nominal_value) : "",
-          tol_plus: p.tol_plus != null ? String(p.tol_plus) : "",
-          tol_minus: p.tol_minus != null ? String(p.tol_minus) : "",
-          fit_class: p.fit_class ?? "",
-          spec_text: p.spec_text ?? "",
-          instrument_code: p.instrument_code || "VC",
-          applies_to_first_piece: p.applies_to_first_piece,
-          applies_to_pdi: p.applies_to_pdi,
-        }))
+        seq_no: p.seq_no || idx + 1,
+        param_name: p.param_name,
+        feature_group: p.feature_group,
+        nominal_value: p.nominal_value != null ? String(p.nominal_value) : "",
+        tol_plus: p.tol_plus != null ? String(p.tol_plus) : "",
+        tol_minus: p.tol_minus != null ? String(p.tol_minus) : "",
+        fit_class: p.fit_class ?? "",
+        spec_text: p.spec_text ?? "",
+        instrument_code: p.instrument_code || "VC",
+        applies_to_first_piece: p.applies_to_first_piece,
+        applies_to_pdi: p.applies_to_pdi,
+      }))
       : []
   );
 
@@ -167,6 +191,12 @@ export function ComponentFormModal({
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErr(null);
+    setFieldErrors({});
+
+    const toNumOrNull = (val: string) => {
+      const trimmed = val.trim();
+      return trimmed === "" ? null : Number(trimmed);
+    };
 
     const payload = {
       ...form,
@@ -174,19 +204,19 @@ export function ComponentFormModal({
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean),
-      stage_drill_holes: form.stage_drill_holes ? Number(form.stage_drill_holes) : null,
-      stage_drill_dist_mm: form.stage_drill_dist_mm ? Number(form.stage_drill_dist_mm) : null,
+      stage_drill_holes: toNumOrNull(form.stage_drill_holes),
+      stage_drill_dist_mm: toNumOrNull(form.stage_drill_dist_mm),
       variants: variants.map((v) => ({
         ...v,
-        hydro_pressure_kgcm2: v.hydro_pressure_kgcm2 ? Number(v.hydro_pressure_kgcm2) : null,
+        hydro_pressure_kgcm2: toNumOrNull(v.hydro_pressure_kgcm2),
         job_work_rate_inr: Number(v.job_work_rate_inr || 0),
       })),
       inspection_params: params.map((p, i) => ({
         ...p,
         seq_no: i + 1,
-        nominal_value: p.nominal_value ? Number(p.nominal_value) : null,
-        tol_plus: p.tol_plus ? Number(p.tol_plus) : null,
-        tol_minus: p.tol_minus ? Number(p.tol_minus) : null,
+        nominal_value: toNumOrNull(p.nominal_value),
+        tol_plus: toNumOrNull(p.tol_plus),
+        tol_minus: toNumOrNull(p.tol_minus),
       })),
     };
 
@@ -197,6 +227,20 @@ export function ComponentFormModal({
           : await createComponentAction(payload);
       if (!res.ok) {
         setErr(res.error || "Failed to save component");
+        const fe = res.fieldErrors ?? {};
+        setFieldErrors(fe);
+        const keys = Object.keys(fe);
+        if (keys.includes("variants")) setTab("variants");
+        else if (keys.includes("inspection_params")) setTab("params");
+        else if (
+          keys.some((k) =>
+            ["hydro_test_plan", "hydro_hold_minutes", "lpt_procedure", "wr_size_spec", "throttle_spec", "stage_taper_spec", "stage_drill_holes", "stage_drill_dist_mm"].includes(k)
+          )
+        ) {
+          setTab("execution");
+        } else if (keys.length > 0) {
+          setTab("specs");
+        }
         return;
       }
       onClose();
@@ -214,8 +258,8 @@ export function ComponentFormModal({
               {mode === "edit"
                 ? `Edit Component: ${initialComponent?.name}`
                 : mode === "clone"
-                ? `Clone Component from ${initialComponent?.catalog_code}`
-                : "Create New Product / Component"}
+                  ? `Clone Component from ${initialComponent?.catalog_code}`
+                  : "Create New Product / Component"}
             </h2>
           </div>
           <button type="button" onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-100">
@@ -235,11 +279,10 @@ export function ComponentFormModal({
               key={t.id}
               type="button"
               onClick={() => setTab(t.id as typeof tab)}
-              className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors ${
-                tab === t.id
-                  ? "border-blue-600 text-blue-700"
-                  : "border-transparent text-slate-600 hover:text-slate-900"
-              }`}
+              className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors ${tab === t.id
+                ? "border-blue-600 text-blue-700"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+                }`}
             >
               {t.label}
             </button>
@@ -253,8 +296,17 @@ export function ComponentFormModal({
             </div>
           )}
           {err && (
-            <div className="rounded-md bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
-              {err}
+            <div className="rounded-md bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 space-y-1">
+              <div className="font-semibold">{err}</div>
+              {Object.keys(fieldErrors).length > 0 && (
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  {Object.values(fieldErrors)
+                    .flat()
+                    .map((msg, i) => (
+                      <li key={i}>{msg}</li>
+                    ))}
+                </ul>
+              )}
             </div>
           )}
 
@@ -724,11 +776,10 @@ export function ComponentFormModal({
                           key={opt}
                           type="button"
                           onClick={() => toggleConnOpt(opt)}
-                          className={`rounded px-2.5 py-1 text-xs font-mono border ${
-                            active
-                              ? "bg-blue-600 text-white border-blue-600"
-                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-                          }`}
+                          className={`rounded px-2.5 py-1 text-xs font-mono border ${active
+                            ? "bg-blue-600 text-white border-blue-600"
+                            : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                            }`}
                         >
                           {opt}
                         </button>
@@ -868,8 +919,8 @@ export function ComponentFormModal({
               {isPending
                 ? "Saving…"
                 : mode === "edit"
-                ? "Save Component Changes"
-                : "Create Component"}
+                  ? "Save Component Changes"
+                  : "Create Component"}
             </button>
           </div>
         </form>

@@ -5,16 +5,18 @@ import {
   listComponentParamsByIds,
   listHydroCertificates,
   listInspectionReports,
+  listLptCertificates,
 } from "@/lib/dal/operations";
 import { listCustomers } from "@/lib/dal/customers";
 import { QualityClient } from "./QualityClient";
 
 async function QualityContent() {
   await connection();
-  const [ops, reports, hydroCerts, custRes] = await Promise.all([
+  const [ops, reports, hydroCerts, lptCerts, custRes] = await Promise.all([
     getOperationalSummary(),
     listInspectionReports(),
     listHydroCertificates(),
+    listLptCertificates(),
     listCustomers(),
   ]);
 
@@ -28,6 +30,7 @@ async function QualityContent() {
       pieces={ops.pieces}
       pdiReports={reports.filter((r) => r.report_kind === "PDI")}
       hydroCerts={hydroCerts}
+      lptCerts={lptCerts}
       instruments={ops.instruments}
       customers={custRes.customers}
       paramsByComponent={paramsByComponent}

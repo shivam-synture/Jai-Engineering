@@ -1,17 +1,20 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   createPurchaseOrderAction,
   logInwardBatchAction,
+  updatePurchaseOrderAction,
 } from "@/lib/actions/operations";
-import type { CastingPieceRow, PoBalanceRow } from "@/lib/dal/operations";
+import type { CastingPieceRow, PoBalanceRow, PoLineDetailRow } from "@/lib/dal/operations";
 import type { ComponentRecord, Customer, ProcurementFlowType } from "@/types/erp";
+import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
 import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Edit3,
   PackagePlus,
   Plus,
   X,
@@ -21,6 +24,7 @@ interface PieceDraft {
   jai_serial_no: string;
   heat_no: string;
   po_piece_ref: string;
+  jsons_po_seq_ref: string;
   incoming_crack: boolean;
   incoming_crack_note: string;
 }
@@ -39,23 +43,33 @@ const STATUS_STYLE: Record<string, string> = {
 
 export function OrdersClient({
   rows,
+  poLineDetails,
   pieces,
   customers,
   components,
   source,
 }: {
   rows: PoBalanceRow[];
+  poLineDetails: PoLineDetailRow[];
   pieces: CastingPieceRow[];
   customers: Customer[];
   components: ComponentRecord[];
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
   const [isPending, startTransition] = useTransition();
-  const [flowFilter, setFlowFilter] = useState<"ALL" | ProcurementFlowType>("ALL");
+  const [track, setTrack] = useState<CustomerTrack>(
+    initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
+  );
   const [expandedPoLine, setExpandedPoLine] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingPo, setEditingPo] = useState<{
+    poLineItemId: string;
+    purchaseOrderId: string;
+  } | null>(null);
   const [inwardTarget, setInwardTarget] = useState<PoBalanceRow | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [inwardErr, setInwardErr] = useState<string | null>(null);
@@ -84,6 +98,10 @@ export function OrdersClient({
     flange_drg_no: "",
     hydro_plan_ref: "QN 10439 & IT 02176 C REV. 4",
     material_wt_kg: "",
+    product_code: "",
+    jsons_po_seq_no: "",
+    draw_ref_no: "",
+    ksb_despatch_month: "",
     flange_confirmed: true,
     flange_standard_override: "ASME B16.5 CL 150 RF",
     remarks: "",
@@ -94,20 +112,30 @@ export function OrdersClient({
     inward_challan_date: new Date().toISOString().slice(0, 10),
     received_date: new Date().toISOString().slice(0, 10),
     ksb_batch_ref: "",
+    jsons_dc_no: "",
+    jsons_dc_date: new Date().toISOString().slice(0, 10),
+    goods_value_inr: "",
+    nature_of_processing: "FINISH MACHINING (AFTER PROOF M/CING)",
+    expected_duration_days: "365",
     start_sr_no: "064",
     qty: 4,
     default_heat: "12K26",
   });
   const [pieceDrafts, setPieceDrafts] = useState<PieceDraft[]>([]);
 
-  const filtered = rows.filter((r) => flowFilter === "ALL" || r.flow_type === flowFilter);
+  const filtered = rows.filter((r) => {
+    if (track === "KSB") return r.flow_type === "DIRECT";
+    if (track === "JSONS") return r.flow_type === "FOUNDRY_MEDIATED";
+    return true;
+  });
 
   function buildPieceDrafts(
     poNo: string,
     qty: number,
     startSr: string,
     defaultHeat: string,
-    existingCount: number
+    existingCount: number,
+    jsonsDcPrefix?: string
   ) {
     const startNum = parseInt(startSr.replace(/\D/g, ""), 10) || 1;
     const padLen = Math.max(3, startSr.replace(/\D/g, "").length);
@@ -118,6 +146,7 @@ export function OrdersClient({
         jai_serial_no: sr,
         heat_no: defaultHeat,
         po_piece_ref: `${poNo}/${existingCount + i + 1}`,
+        jsons_po_seq_ref: jsonsDcPrefix ? `${jsonsDcPrefix}/${10 + i}` : "",
         incoming_crack: false,
         incoming_crack_note: "",
       });
@@ -139,23 +168,120 @@ export function OrdersClient({
       defaultQty,
       inwardForm.start_sr_no,
       inwardForm.default_heat,
-      existingPieces.length
+      existingPieces.length,
+      row.flow_type === "FOUNDRY_MEDIATED" ? inwardForm.jsons_dc_no : undefined
     );
   }
 
-  function handleCreatePO(e: React.FormEvent) {
+  function openNewPoModal() {
+    setEditingPo(null);
+    setErr(null);
+    setForm({
+      flow_type: track === "JSONS" ? "FOUNDRY_MEDIATED" : "DIRECT",
+      customer_id: customers[1]?.id ?? customers[0]?.id ?? "",
+      end_oem_id: customers[1]?.id ?? customers[0]?.id ?? "",
+      ksb_po_no: "",
+      ksb_po_date: "",
+      foundry_po_ref: "",
+      payment_terms: "I01 within 7 days Due net",
+      delivery_terms: "Z02 FREE DELIVERY AT KSB",
+      buyer_contact_name: "Abhijeet Shinde",
+      priority: "NORMAL",
+      line_item_no: "00010",
+      component_id: components[0]?.id ?? "",
+      variant_id: components[0]?.variants?.[0]?.id ?? "",
+      ksb_ordered_qty: "9",
+      unit_rate_inr: "4285",
+      ksb_required_month: "",
+      delivery_date: "",
+      production_order_no: "",
+      raw_material_code: "",
+      inspection_info: "QN1270137/CL3",
+      flange_drg_no: "",
+      hydro_plan_ref: "QN 10439 & IT 02176 C REV. 4",
+      material_wt_kg: "",
+      product_code: "",
+      jsons_po_seq_no: "",
+      draw_ref_no: "",
+      ksb_despatch_month: "",
+      flange_confirmed: true,
+      flange_standard_override: "ASME B16.5 CL 150 RF",
+      remarks: "",
+    });
+    setModalOpen(true);
+  }
+
+  function openEditPoModal(row: PoBalanceRow) {
+    const detail = poLineDetails.find((d) => d.id === row.po_line_item_id);
+    if (!detail || !detail.purchase_order) {
+      setErr("Unable to load Purchase Order details for editing.");
+      return;
+    }
+    const po = detail.purchase_order;
+    setEditingPo({
+      poLineItemId: detail.id,
+      purchaseOrderId: detail.purchase_order_id,
+    });
+    setErr(null);
+    setForm({
+      flow_type: po.flow_type,
+      customer_id: po.customer_id,
+      end_oem_id: po.end_oem_id,
+      ksb_po_no: po.ksb_po_no,
+      ksb_po_date: po.ksb_po_date ?? "",
+      foundry_po_ref: po.foundry_po_ref ?? "",
+      payment_terms: po.payment_terms ?? "",
+      delivery_terms: po.delivery_terms ?? "",
+      buyer_contact_name: po.buyer_contact_name ?? "",
+      priority: po.priority ?? "NORMAL",
+      line_item_no: detail.line_item_no,
+      component_id: detail.component_id,
+      variant_id: detail.variant_id ?? "",
+      ksb_ordered_qty: String(detail.ksb_ordered_qty),
+      unit_rate_inr: String(detail.unit_rate_inr),
+      ksb_required_month: detail.ksb_required_month ?? "",
+      delivery_date: detail.delivery_date ?? "",
+      production_order_no: detail.production_order_no ?? "",
+      raw_material_code: detail.raw_material_code ?? "",
+      inspection_info: detail.inspection_info ?? "",
+      flange_drg_no: detail.flange_drg_no ?? "",
+      hydro_plan_ref: detail.hydro_plan_ref ?? "",
+      material_wt_kg: detail.material_wt_kg != null ? String(detail.material_wt_kg) : "",
+      product_code: detail.product_code ?? "",
+      jsons_po_seq_no: detail.jsons_po_seq_no ?? "",
+      draw_ref_no: detail.draw_ref_no ?? "",
+      ksb_despatch_month: detail.ksb_despatch_month ?? "",
+      flange_confirmed: detail.flange_confirmed,
+      flange_standard_override: detail.flange_standard_override ?? "",
+      remarks: detail.remarks ?? po.remarks ?? "",
+    });
+    setModalOpen(true);
+  }
+
+  function handleSavePO(e: React.FormEvent) {
     e.preventDefault();
     setErr(null);
     startTransition(async () => {
-      const res = await createPurchaseOrderAction({
+      const payload = {
         ...form,
         material_wt_kg: form.material_wt_kg ? Number(form.material_wt_kg) : null,
-      });
+      };
+      const res = editingPo
+        ? await updatePurchaseOrderAction({
+            ...payload,
+            purchase_order_id: editingPo.purchaseOrderId,
+            po_line_item_id: editingPo.poLineItemId,
+          })
+        : await createPurchaseOrderAction(payload);
       if (!res.ok) {
-        setErr(res.error || "Could not create Purchase Order");
+        setErr(
+          res.error ||
+            (editingPo ? "Could not update Purchase Order" : "Could not create Purchase Order")
+        );
         return;
       }
       setModalOpen(false);
+      setEditingPo(null);
       router.refresh();
     });
   }
@@ -171,6 +297,11 @@ export function OrdersClient({
         inward_challan_date: inwardForm.inward_challan_date,
         received_date: inwardForm.received_date,
         ksb_batch_ref: inwardForm.ksb_batch_ref || null,
+        jsons_dc_no: inwardForm.jsons_dc_no || null,
+        jsons_dc_date: inwardForm.jsons_dc_date || null,
+        goods_value_inr: inwardForm.goods_value_inr ? Number(inwardForm.goods_value_inr) : null,
+        nature_of_processing: inwardForm.nature_of_processing || null,
+        expected_duration_days: Number(inwardForm.expected_duration_days) || 365,
         pieces: pieceDrafts,
       });
       if (!res.ok) {
@@ -197,33 +328,14 @@ export function OrdersClient({
         </div>
         <button
           type="button"
-          onClick={() => setModalOpen(true)}
+          onClick={openNewPoModal}
           className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
         >
           <Plus className="h-4 w-4" /> New Purchase Order
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        {(["ALL", "DIRECT", "FOUNDRY_MEDIATED"] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setFlowFilter(tab)}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
-              flowFilter === tab
-                ? "bg-slate-900 text-white border-slate-900"
-                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-            }`}
-          >
-            {tab === "ALL"
-              ? "All PO Lines"
-              : tab === "DIRECT"
-              ? "KSB Direct (JAI/ST/008)"
-              : "Foundry Dual-Balance (JAI/ST/008A)"}
-          </button>
-        ))}
-      </div>
+      <ProcessTrackBar track={track} onTrackChange={setTrack} activeStep={1} />
 
       {filtered.length === 0 ? (
         <div className="rounded-lg border border-dashed border-slate-300 bg-white p-10 text-center">
@@ -305,6 +417,15 @@ export function OrdersClient({
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
+                            onClick={() => openEditPoModal(r)}
+                            title="Edit Purchase Order"
+                            aria-label={`Edit Purchase Order ${r.ksb_po_no}`}
+                            className="rounded p-1.5 text-slate-500 border border-slate-200 bg-white hover:bg-slate-100 hover:text-blue-700"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => openInwardModal(r)}
                             className="inline-flex items-center gap-1 rounded bg-blue-50 border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
                           >
@@ -378,18 +499,26 @@ export function OrdersClient({
         </div>
       )}
 
-      {/* New Purchase Order Modal */}
+      {/* New / Edit Purchase Order Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center">
           <form
-            onSubmit={handleCreatePO}
+            onSubmit={handleSavePO}
             className="w-full max-w-3xl rounded-lg bg-white border border-slate-200 p-5 space-y-4 my-6"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h2 className="text-base font-bold text-slate-900">
-                Create Purchase Order (KSB / Foundry Format)
+                {editingPo
+                  ? "Edit Purchase Order (KSB / Foundry Format)"
+                  : "Create Purchase Order (KSB / Foundry Format)"}
               </h2>
-              <button type="button" onClick={() => setModalOpen(false)}>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setEditingPo(null);
+                }}
+              >
                 <X className="h-5 w-5 text-slate-500" />
               </button>
             </div>
@@ -603,12 +732,54 @@ export function OrdersClient({
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
                 />
               </div>
+              {form.flow_type === "FOUNDRY_MEDIATED" && (
+                <>
+                  <div>
+                    <label className="block font-medium text-amber-800 mb-1">
+                      JSONS Product Code (PC)
+                    </label>
+                    <input
+                      value={form.product_code}
+                      onChange={(e) => setForm((p) => ({ ...p, product_code: e.target.value }))}
+                      placeholder="LO0100 / LO0085A"
+                      className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-amber-800 mb-1">
+                      JSONS PO Sequence No.
+                    </label>
+                    <input
+                      value={form.jsons_po_seq_no}
+                      onChange={(e) =>
+                        setForm((p) => ({ ...p, jsons_po_seq_no: e.target.value }))
+                      }
+                      placeholder="26/12642/10"
+                      className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-amber-800 mb-1">
+                      Casting Draw Ref (R-No.)
+                    </label>
+                    <input
+                      value={form.draw_ref_no}
+                      onChange={(e) => setForm((p) => ({ ...p, draw_ref_no: e.target.value }))}
+                      placeholder="R33846-00"
+                      className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={() => {
+                  setModalOpen(false);
+                  setEditingPo(null);
+                }}
                 className="rounded border border-slate-300 px-4 py-2 text-xs font-medium"
               >
                 Cancel
@@ -618,7 +789,11 @@ export function OrdersClient({
                 disabled={isPending}
                 className="rounded bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
               >
-                {isPending ? "Saving..." : "Save Purchase Order"}
+                {isPending
+                  ? "Saving..."
+                  : editingPo
+                    ? "Update Purchase Order"
+                    : "Save Purchase Order"}
               </button>
             </div>
           </form>
@@ -754,6 +929,61 @@ export function OrdersClient({
                   className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
                 />
               </div>
+              {inwardTarget.flow_type === "FOUNDRY_MEDIATED" && (
+                <>
+                  <div>
+                    <label className="block font-medium text-amber-800 mb-1">
+                      JSONS D.C. No. (JF/F/1506)
+                    </label>
+                    <input
+                      value={inwardForm.jsons_dc_no}
+                      onChange={(e) => {
+                        const dc = e.target.value;
+                        setInwardForm((p) => ({
+                          ...p,
+                          jsons_dc_no: dc,
+                          inward_challan_no: p.inward_challan_no || dc,
+                        }));
+                        setPieceDrafts((prev) =>
+                          prev.map((x, idx) => ({
+                            ...x,
+                            jsons_po_seq_ref: dc ? `${dc}/${10 + idx}` : "",
+                          }))
+                        );
+                      }}
+                      placeholder="26/12642"
+                      className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-amber-800 mb-1">
+                      Goods Value (Rs.)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={inwardForm.goods_value_inr}
+                      onChange={(e) =>
+                        setInwardForm((p) => ({ ...p, goods_value_inr: e.target.value }))
+                      }
+                      placeholder="131820"
+                      className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-amber-800 mb-1">
+                      Nature of Processing
+                    </label>
+                    <input
+                      value={inwardForm.nature_of_processing}
+                      onChange={(e) =>
+                        setInwardForm((p) => ({ ...p, nature_of_processing: e.target.value }))
+                      }
+                      className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2"
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="rounded border border-slate-200 overflow-x-auto">
@@ -762,7 +992,10 @@ export function OrdersClient({
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <th className="py-2 px-2.5">Job Sr. No.</th>
                     <th className="py-2 px-2.5">Heat Code</th>
-                    <th className="py-2 px-2.5">PO / Piece Ref</th>
+                    <th className="py-2 px-2.5">KSB PO / Piece Ref</th>
+                    {inwardTarget.flow_type === "FOUNDRY_MEDIATED" && (
+                      <th className="py-2 px-2.5 text-amber-800">JSONS PO Seq</th>
+                    )}
                     <th className="py-2 px-2.5">Incoming Crack?</th>
                     <th className="py-2 px-2.5">Rejection / Crack Note</th>
                   </tr>
@@ -811,6 +1044,22 @@ export function OrdersClient({
                           className="w-36 rounded border border-slate-300 px-2 py-1 font-mono"
                         />
                       </td>
+                      {inwardTarget.flow_type === "FOUNDRY_MEDIATED" && (
+                        <td className="py-1.5 px-2.5">
+                          <input
+                            value={pd.jsons_po_seq_ref}
+                            onChange={(e) =>
+                              setPieceDrafts((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, jsons_po_seq_ref: e.target.value } : x
+                                )
+                              )
+                            }
+                            placeholder="26/12642/10"
+                            className="w-28 rounded border border-amber-300 bg-amber-50/40 px-2 py-1 font-mono"
+                          />
+                        </td>
+                      )}
                       <td className="py-1.5 px-2.5">
                         <label className="inline-flex items-center gap-1.5">
                           <input

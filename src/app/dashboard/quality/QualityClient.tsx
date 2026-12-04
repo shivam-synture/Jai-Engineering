@@ -1,10 +1,11 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   createHydroCertificateAction,
   createInspectionReportAction,
+  createLptCertificateAction,
 } from "@/lib/actions/operations";
 import type {
   CastingPieceRow,
@@ -12,16 +13,19 @@ import type {
   HydroCertificateRow,
   InspectionReportRow,
   InstrumentRow,
+  LptCertificateRow,
 } from "@/lib/dal/operations";
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { CompanyStamp } from "@/components/CompanyStamp";
+import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
 import { FileCheck2, Gauge, Printer, ShieldCheck } from "lucide-react";
 
 export function QualityClient({
   pieces,
   pdiReports,
   hydroCerts,
+  lptCerts,
   instruments,
   customers,
   paramsByComponent,
@@ -30,20 +34,33 @@ export function QualityClient({
   pieces: CastingPieceRow[];
   pdiReports: InspectionReportRow[];
   hydroCerts: HydroCertificateRow[];
+  lptCerts: LptCertificateRow[];
   instruments: InstrumentRow[];
   customers: Customer[];
   paramsByComponent: Record<string, ComponentParamRow[]>;
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
+  const [track, setTrack] = useState<CustomerTrack>(
+    initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
+  );
   const [isPending, startTransition] = useTransition();
-  const [tab, setTab] = useState<"pdi" | "hydro" | "cal">("pdi");
+  const [tab, setTab] = useState<"pdi" | "hydro" | "lpt" | "cal">("pdi");
   const [printPdi, setPrintPdi] = useState<InspectionReportRow | null>(null);
   const [printHydro, setPrintHydro] = useState<HydroCertificateRow | null>(null);
+  const [printLpt, setPrintLpt] = useState<LptCertificateRow | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
 
-  const activePieces = pieces.filter(
+  const trackPieces = pieces.filter((p) => {
+    if (track === "KSB") return p.po_line?.purchase_order?.flow_type === "DIRECT";
+    if (track === "JSONS") return p.po_line?.purchase_order?.flow_type === "FOUNDRY_MEDIATED";
+    return true;
+  });
+
+  const activePieces = trackPieces.filter(
     (p) =>
       p.current_status !== "DISPATCHED_BILLABLE" &&
       p.current_status !== "RETURNED_NON_BILLABLE"
@@ -54,10 +71,14 @@ export function QualityClient({
     activePieces.slice(0, 4).map((p) => p.id)
   );
   const [pdiForm, setPdiForm] = useState({
-    report_no: "2026-27/701",
-    challan_no: "26/645",
+    report_no: track === "JSONS" ? "2026-27/582" : "2026-27/701",
+    format_code: track === "JSONS" ? "JAI/IR/023" : "JAI/IR/019",
+    challan_no: track === "JSONS" ? "26/533" : "26/645",
     inspection_date: new Date().toISOString().slice(0, 10),
-    hydro_note: "Note:- Hydro test done at 25.5 kg/cm2",
+    hydro_note:
+      track === "JSONS"
+        ? "Note:- Hydro test not done."
+        : "Note:- Hydro test done at 25.5 kg/cm2",
     crack_remarks: "",
   });
   const [pdiObs, setPdiObs] = useState<Record<string, Record<string, string>>>({});
@@ -86,6 +107,65 @@ export function QualityClient({
     test_medium: "Water",
     remarks: "NO LEAKAGE & PRESSURE DROP OBSERVED IN TEST DURATION",
   });
+
+  const [lptPieceIds, setLptPieceIds] = useState<string[]>(() =>
+    activePieces.slice(0, 3).map((p) => p.id)
+  );
+  const [lptForm, setLptForm] = useState({
+    certificate_no: "JAI/LPT/2026-27/330",
+    po_sequence_no: "26/12642/10,11,12",
+    ksb_po_no: "",
+    our_challan_no: "26/531",
+    test_date: new Date().toISOString().slice(0, 10),
+    procedure_ref: "QN 1110005",
+    cleaner_batch: "OX-05-53643",
+    penetrant_batch: "OX-17-42906",
+    developer_batch: "OX-05-49037",
+    ndt_level2_cert_ref: "SVTECPL/NDT/01115",
+  });
+
+  function toggleLptPiece(id: string) {
+    setLptPieceIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }
+
+  function handleSaveLpt(e: React.FormEvent) {
+    e.preventDefault();
+    const chosen = activePieces.filter((p) => lptPieceIds.includes(p.id));
+    if (chosen.length === 0) {
+      setErr("Select at least one piece for Liquid Penetrant Test.");
+      return;
+    }
+    setErr(null);
+    setOkMsg(null);
+    const first = chosen[0];
+    const clientId =
+      first.po_line?.purchase_order?.customer_id ?? customers[0]?.id ?? "";
+
+    startTransition(async () => {
+      const res = await createLptCertificateAction({
+        ...lptForm,
+        client_customer_id: clientId,
+        ksb_po_no: lptForm.ksb_po_no || first.po_line?.purchase_order?.ksb_po_no || "",
+        total_qty: chosen.length,
+        pieces_json: chosen.map((p) => ({
+          part_name: `${p.po_line?.component?.name ?? ""} ${p.po_line?.component?.size_label ?? ""} (${p.jsons_po_seq_ref ?? p.po_piece_ref ?? ""})`,
+          material_grade: `A743 GR ${p.po_line?.variant?.material_grade ?? "CA6NM"}`,
+          qty: "1 NO",
+          heat_no: p.heat_no,
+          exam_date: lptForm.test_date,
+          result: "OK",
+        })),
+      });
+      if (!res.ok) {
+        setErr(res.error || "Failed to save LPT Certificate");
+        return;
+      }
+      setOkMsg(`Saved LPT Certificate ${lptForm.certificate_no}.`);
+      router.refresh();
+    });
+  }
 
   function togglePdiPiece(id: string) {
     setPdiPieceIds((prev) =>
@@ -135,7 +215,10 @@ export function QualityClient({
       const res = await createInspectionReportAction({
         report_no: pdiForm.report_no,
         report_kind: "PDI",
-        format_code: first.po_line?.component?.pdi_format_code || "JAI/IR/019",
+        format_code:
+          pdiForm.format_code ||
+          first.po_line?.component?.pdi_format_code ||
+          "JAI/IR/019",
         po_line_item_id: first.po_line_item_id,
         component_id: pdiCompId,
         customer_id: customerId,
@@ -202,11 +285,33 @@ export function QualityClient({
         </p>
       </div>
 
+      <ProcessTrackBar
+        track={track}
+        onTrackChange={(t) => {
+          setTrack(t);
+          if (t === "JSONS") {
+            setPdiForm((p) => ({
+              ...p,
+              format_code: "JAI/IR/023",
+              hydro_note: "Note:- Hydro test not done.",
+            }));
+          } else if (t === "KSB") {
+            setPdiForm((p) => ({
+              ...p,
+              format_code: "JAI/IR/019",
+              hydro_note: "Note:- Hydro test done at 25.5 kg/cm2",
+            }));
+          }
+        }}
+        activeStep={tab === "hydro" || tab === "lpt" ? 4 : 3}
+      />
+
       <div className="flex flex-wrap gap-2">
         {(
           [
             { id: "pdi", label: `Pre-Delivery Inspection (${pdiReports.length})` },
-            { id: "hydro", label: `Hydro Test Certificates (${hydroCerts.length})` },
+            { id: "hydro", label: `Hydro Test (KSB — JAI/HT/001) (${hydroCerts.length})` },
+            { id: "lpt", label: `LPT Cert (JSONS — JAI/DP/001) (${lptCerts.length})` },
             { id: "cal", label: `Calibration Gauges (${instruments.length})` },
           ] as const
         ).map((t) => (
@@ -253,7 +358,28 @@ export function QualityClient({
               onSubmit={handleSavePdi}
               className="rounded-lg border border-slate-200 bg-white p-5 space-y-4"
             >
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">PDI Format *</label>
+                  <select
+                    value={pdiForm.format_code}
+                    onChange={(e) => {
+                      const fc = e.target.value;
+                      setPdiForm((p) => ({
+                        ...p,
+                        format_code: fc,
+                        hydro_note:
+                          fc === "JAI/IR/023"
+                            ? "Note:- Hydro test not done."
+                            : "Note:- Hydro test done at 25.5 kg/cm2",
+                      }));
+                    }}
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                  >
+                    <option value="JAI/IR/019">JAI/IR/019 (KSB + Hydro)</option>
+                    <option value="JAI/IR/023">JAI/IR/023 (JSONS + LPT)</option>
+                  </select>
+                </div>
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">
                     Inspection Report No. *
@@ -432,7 +558,7 @@ export function QualityClient({
                 >
                   <div>
                     <span className="font-mono font-bold text-slate-900">{r.report_no}</span> ·{" "}
-                    Challan {r.challan_no ?? "—"} · {r.component?.component_name} (
+                    Challan {r.challan_no ?? "—"} · {r.component?.name} (
                     {r.component?.size_label}) · {r.overall_result}
                   </div>
                   <button
@@ -614,6 +740,165 @@ export function QualityClient({
         </div>
       )}
 
+      {tab === "lpt" && (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleSaveLpt}
+            className="rounded-lg border border-amber-200 bg-white p-5 space-y-4"
+          >
+            <div className="border-b border-slate-200 pb-2">
+              <h2 className="text-sm font-bold text-slate-900">
+                Liquid Penetrant Test Certificate (FORMATE NO :- JAI/DP/001 — JSONS)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Required for JSONS Foundry dispatches (Procedure QN 1110005, Level II SVTECPL/NDT/01115).
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Certificate No. *</label>
+                <input
+                  required
+                  value={lptForm.certificate_no}
+                  onChange={(e) => setLptForm((p) => ({ ...p, certificate_no: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">JSONS PO Sequence No.</label>
+                <input
+                  value={lptForm.po_sequence_no}
+                  onChange={(e) => setLptForm((p) => ({ ...p, po_sequence_no: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">KSB PO No.</label>
+                <input
+                  value={lptForm.ksb_po_no}
+                  onChange={(e) => setLptForm((p) => ({ ...p, ksb_po_no: e.target.value }))}
+                  placeholder="4508086803/10"
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Our Ch. No. / Date</label>
+                <div className="flex gap-1.5">
+                  <input
+                    value={lptForm.our_challan_no}
+                    onChange={(e) => setLptForm((p) => ({ ...p, our_challan_no: e.target.value }))}
+                    className="w-1/2 rounded border border-slate-300 px-2 py-2 font-mono"
+                  />
+                  <input
+                    type="date"
+                    value={lptForm.test_date}
+                    onChange={(e) => setLptForm((p) => ({ ...p, test_date: e.target.value }))}
+                    className="w-1/2 rounded border border-slate-300 px-2 py-2"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Cleaner Batch</label>
+                <input
+                  value={lptForm.cleaner_batch}
+                  onChange={(e) => setLptForm((p) => ({ ...p, cleaner_batch: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Penetrant Batch</label>
+                <input
+                  value={lptForm.penetrant_batch}
+                  onChange={(e) => setLptForm((p) => ({ ...p, penetrant_batch: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Developer Batch</label>
+                <input
+                  value={lptForm.developer_batch}
+                  onChange={(e) => setLptForm((p) => ({ ...p, developer_batch: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Level II Cert No.</label>
+                <input
+                  value={lptForm.ndt_level2_cert_ref}
+                  onChange={(e) =>
+                    setLptForm((p) => ({ ...p, ndt_level2_cert_ref: e.target.value }))
+                  }
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="text-xs">
+              <div className="font-medium text-slate-700 mb-1.5">
+                Select Pieces for LPT Certificate:
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {activePieces.map((p) => {
+                  const checked = lptPieceIds.includes(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => toggleLptPiece(p.id)}
+                      className={`rounded border px-2.5 py-1 font-mono ${
+                        checked
+                          ? "bg-amber-50 border-amber-500 text-amber-900 font-semibold"
+                          : "bg-white border-slate-300 text-slate-700"
+                      }`}
+                    >
+                      Sr.No.{p.jai_serial_no} · {p.heat_no}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={isPending}
+                className="rounded-md bg-amber-600 px-4 py-2 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {isPending ? "Saving..." : "Issue LPT Certificate (JAI/DP/001)"}
+              </button>
+            </div>
+          </form>
+
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              Issued LPT Certificates ({lptCerts.length})
+            </h3>
+            {lptCerts.map((c) => (
+              <div
+                key={c.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"
+              >
+                <div>
+                  <span className="font-mono font-bold text-slate-900">{c.certificate_no}</span> ·
+                  PO Seq {c.po_sequence_no ?? "—"} · KSB PO {c.ksb_po_no ?? "—"} · Qty{" "}
+                  {c.total_qty ?? c.pieces_json?.length ?? 0}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPrintLpt(c)}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Printer className="h-3.5 w-3.5" /> Print JAI/DP/001
+                </button>
+              </div>
+            ))}
+            {lptCerts.length === 0 && (
+              <div className="text-xs text-slate-500">No LPT Certificates issued yet.</div>
+            )}
+          </div>
+        </div>
+      )}
+
       {tab === "cal" && (
         <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
@@ -694,7 +979,7 @@ export function QualityClient({
                   <div>Inspection Report No: <strong>{printPdi.report_no}</strong></div>
                   <div>Customer name: <strong>{printPdi.customer?.company_name}</strong></div>
                   <div>
-                    Item Description: {printPdi.component?.component_name}{" "}
+                    Item Description: {printPdi.component?.name}{" "}
                     {printPdi.component?.size_label}
                   </div>
                   <div>
@@ -717,6 +1002,9 @@ export function QualityClient({
                     {uniquePieces.map(([pid, piece]) => (
                       <th key={pid} className="border border-slate-400 px-2 py-1 text-center font-mono">
                         <div>{piece?.heat_no ?? "—"}</div>
+                        {piece?.jsons_po_seq_ref && (
+                          <div className="text-[10px]">{piece.jsons_po_seq_ref}</div>
+                        )}
                         <div className="text-[10px]">{piece?.po_piece_ref ?? ""}</div>
                         <div className="font-bold">Sr.No.{piece?.jai_serial_no}</div>
                       </th>
@@ -819,7 +1107,7 @@ export function QualityClient({
                 <tr>
                   <td className="border border-slate-400 p-2 space-y-0.5">
                     <div className="font-semibold">
-                      {printHydro.pieces?.[0]?.piece?.po_line?.component?.component_name}{" "}
+                      {printHydro.pieces?.[0]?.piece?.po_line?.component?.name}{" "}
                       {printHydro.pieces?.[0]?.piece?.po_line?.component?.size_label}
                     </div>
                     <div>
@@ -896,6 +1184,139 @@ export function QualityClient({
               </div>
               <CompanyStamp label="Q.A. PASSED" />
               <div className="text-right font-semibold">K.S.B. Witness</div>
+            </div>
+          </div>
+        )}
+      </PrintFrame>
+
+      {/* Printable Liquid Penetrant Test Certificate (JAI/DP/001) */}
+      <PrintFrame
+        open={Boolean(printLpt)}
+        title={`LPT Certificate — ${printLpt?.certificate_no ?? ""}`}
+        onClose={() => setPrintLpt(null)}
+      >
+        {printLpt && (
+          <div className="space-y-3 text-xs border border-slate-500 p-4">
+            <div className="flex justify-between items-start border-b border-slate-400 pb-2">
+              <div>
+                <div className="font-bold text-sm uppercase">
+                  M/S JAI ENGINEERING AND REPAIRING WORKS
+                </div>
+                <div className="text-[11px]">
+                  Gat No. 505, A/Post Palshi, Shirwal, Tal - Khandala, Dist - Satara - 412801
+                </div>
+              </div>
+              <div className="font-mono text-[11px]">FORMATE NO :- {printLpt.format_code}</div>
+            </div>
+            <div className="text-center font-bold text-sm underline">
+              LIQUID PENETRANT TEST CERTIFICATE
+            </div>
+            <div className="grid grid-cols-2 border border-slate-400 text-[11px]">
+              <div className="p-2 border-r border-slate-400 space-y-1">
+                <div>
+                  Certificate No.:- <strong className="font-mono">{printLpt.certificate_no}</strong>
+                </div>
+                <div className="font-semibold">Client :- M/s :- {printLpt.client?.company_name}</div>
+                <div>
+                  {[printLpt.client?.address_line1, printLpt.client?.address_line2, printLpt.client?.city, printLpt.client?.pincode]
+                    .filter(Boolean)
+                    .join(", ")}
+                </div>
+              </div>
+              <div className="p-2 space-y-1">
+                <div>
+                  P.O. Sequence No.: <strong className="font-mono">{printLpt.po_sequence_no ?? "—"}</strong>
+                </div>
+                <div>
+                  KSB PO NO: <strong className="font-mono">{printLpt.ksb_po_no ?? "—"}</strong>
+                </div>
+                <div>Total Qty.: {printLpt.total_qty ?? printLpt.pieces_json?.length} NOS</div>
+                <div>Our Ch. No.: {printLpt.our_challan_no ?? "—"} · Date: {printLpt.test_date}</div>
+              </div>
+            </div>
+
+            <div className="text-[11px] font-semibold">
+              Liquid Penetrant Test Procedure :- {printLpt.procedure_ref}
+            </div>
+
+            <table className="w-full border-collapse border border-slate-400 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100">
+                  <th className="border border-slate-400 p-1 text-left">Description</th>
+                  <th className="border border-slate-400 p-1">Make</th>
+                  <th className="border border-slate-400 p-1">Batch No</th>
+                  <th className="border border-slate-400 p-1">Mfg. date</th>
+                  <th className="border border-slate-400 p-1">Expiry date</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-slate-400 p-1">Cleaner</td>
+                  <td className="border border-slate-400 p-1 text-center">{printLpt.cleaner_make}</td>
+                  <td className="border border-slate-400 p-1 text-center font-mono">{printLpt.cleaner_batch}</td>
+                  <td className="border border-slate-400 p-1 text-center">{printLpt.cleaner_mfg}</td>
+                  <td className="border border-slate-400 p-1 text-center">{printLpt.cleaner_expiry}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-400 p-1">Penetrant (Visible Solvent Removable)</td>
+                  <td className="border border-slate-400 p-1 text-center">{printLpt.penetrant_make}</td>
+                  <td className="border border-slate-400 p-1 text-center font-mono">{printLpt.penetrant_batch}</td>
+                  <td className="border border-slate-400 p-1 text-center">{printLpt.penetrant_mfg}</td>
+                  <td className="border border-slate-400 p-1 text-center">{printLpt.penetrant_expiry}</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-400 p-1">Developer</td>
+                  <td className="border border-slate-400 p-1 text-center">{printLpt.developer_make}</td>
+                  <td className="border border-slate-400 p-1 text-center font-mono">{printLpt.developer_batch}</td>
+                  <td className="border border-slate-400 p-1 text-center">{printLpt.developer_mfg}</td>
+                  <td className="border border-slate-400 p-1 text-center">{printLpt.developer_expiry}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div className="grid grid-cols-2 gap-1 text-[11px]">
+              <div>Penetration Time: {printLpt.penetration_time}</div>
+              <div>Acceptance Standard: {printLpt.acceptance_standard}</div>
+              <div>Penetrant Bleed Out Time: {printLpt.bleed_out_time}</div>
+              <div>Status Of Components: {printLpt.component_status}</div>
+              <div>Temperature: {printLpt.temperature}</div>
+              <div>Examination Area: {printLpt.examination_area}</div>
+            </div>
+
+            <table className="w-full border-collapse border border-slate-400 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100">
+                  <th className="border border-slate-400 p-1 text-left">Part Name</th>
+                  <th className="border border-slate-400 p-1">Material Grade</th>
+                  <th className="border border-slate-400 p-1">Qty.</th>
+                  <th className="border border-slate-400 p-1">Heat No.</th>
+                  <th className="border border-slate-400 p-1">Exam Date</th>
+                  <th className="border border-slate-400 p-1">Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(printLpt.pieces_json ?? []).map((row, i) => (
+                  <tr key={i}>
+                    <td className="border border-slate-400 p-1">{row.part_name}</td>
+                    <td className="border border-slate-400 p-1 text-center">{row.material_grade}</td>
+                    <td className="border border-slate-400 p-1 text-center">{row.qty}</td>
+                    <td className="border border-slate-400 p-1 text-center font-mono">{row.heat_no}</td>
+                    <td className="border border-slate-400 p-1 text-center">{row.exam_date}</td>
+                    <td className="border border-slate-400 p-1 text-center font-bold">{row.result}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="flex justify-between items-end pt-2 text-[11px]">
+              <div>
+                <div className="font-semibold">JAI ENGINEERING &amp; REPAIRING WORKS</div>
+                <div className="mt-2 font-mono text-[10px]">
+                  Level II- Certificate No. {printLpt.ndt_level2_cert_ref}
+                </div>
+              </div>
+              <CompanyStamp label="NDT LEVEL II" />
+              <div className="text-right font-semibold">K.S.B. PUMPS LTD</div>
             </div>
           </div>
         )}

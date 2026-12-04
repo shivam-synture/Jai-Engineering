@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   createDeliveryChallanAction,
   createTaxInvoiceAction,
@@ -14,6 +14,7 @@ import type {
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { CompanyStamp } from "@/components/CompanyStamp";
+import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
 import { FileText, Printer, Receipt, Truck } from "lucide-react";
 
 export function DispatchClient({
@@ -30,6 +31,11 @@ export function DispatchClient({
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
+  const [track, setTrack] = useState<CustomerTrack>(
+    initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
+  );
   const [isPending, startTransition] = useTransition();
   const [tab, setTab] = useState<"challans" | "invoices">("challans");
   const [printChallan, setPrintChallan] = useState<DeliveryChallanRow | null>(null);
@@ -37,11 +43,15 @@ export function DispatchClient({
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
 
-  const dispatchablePieces = pieces.filter(
-    (p) =>
+  const dispatchablePieces = pieces.filter((p) => {
+    const active =
       p.current_status !== "DISPATCHED_BILLABLE" &&
-      p.current_status !== "RETURNED_NON_BILLABLE"
-  );
+      p.current_status !== "RETURNED_NON_BILLABLE";
+    if (!active) return false;
+    if (track === "KSB") return p.po_line?.purchase_order?.flow_type === "DIRECT";
+    if (track === "JSONS") return p.po_line?.purchase_order?.flow_type === "FOUNDRY_MEDIATED";
+    return true;
+  });
 
   const [selectedPieceIds, setSelectedPieceIds] = useState<string[]>([]);
   const [chForm, setChForm] = useState({
@@ -51,6 +61,9 @@ export function DispatchClient({
     consignee_id: customers[1]?.id ?? customers[0]?.id ?? "",
     po_no: "",
     po_date: "",
+    jsons_po_no: "",
+    product_code: "",
+    draw_ref_no: "",
     vehicle_no: "",
     ok_qty: 0,
     crack_qty: 0,
@@ -66,6 +79,9 @@ export function DispatchClient({
     customer_id: billableChallans[0]?.consignee_id ?? customers[1]?.id ?? customers[0]?.id ?? "",
     po_no: billableChallans[0]?.po_no ?? "",
     po_date: billableChallans[0]?.po_date ?? "",
+    ksb_po_no: "",
+    product_code: "",
+    draw_ref_no: "",
     hsn_code: "9988",
     material_description: "",
     quantity: 4,
@@ -95,6 +111,10 @@ export function DispatchClient({
         first?.po_line?.raw_material_code ||
         first?.po_line?.variant?.raw_code ||
         "",
+      jsons_po_no:
+        prev.jsons_po_no || first?.jsons_po_seq_ref || first?.po_line?.jsons_po_seq_no || "",
+      product_code: prev.product_code || first?.po_line?.product_code || "",
+      draw_ref_no: prev.draw_ref_no || first?.po_line?.draw_ref_no || "",
     }));
   }
 
@@ -109,14 +129,17 @@ export function DispatchClient({
     const varnt = firstPiece?.po_line?.variant;
     const qty = (ch.ok_qty ?? 0) + (ch.crack_qty ?? 0) || ch.pieces?.length || 1;
     const desc = comp
-      ? `${comp.component_name.toUpperCase()} ${comp.size_label} (${varnt?.material_grade ?? "FG260"})\nDRG NO - ${comp.base_drawing_no} ${comp.drawing_rev ?? ""}\n(${varnt?.in_code ?? ""})`
+      ? `${comp.name.toUpperCase()} ${comp.size_label} (${varnt?.material_grade ?? "FG260"})\nDRG NO - ${comp.base_drawing_no} ${comp.drawing_rev ?? ""}\n(${varnt?.in_code ?? ""})${ch.draw_ref_no ? `\n${ch.draw_ref_no}` : ""}${ch.product_code ? `\nPC-${ch.product_code}` : ""}`
       : "JOB WORK MACHINING";
     setInvForm((p) => ({
       ...p,
       challan_id: challanId,
       customer_id: ch.consignee_id,
-      po_no: ch.po_no ?? "",
+      po_no: ch.jsons_po_no || ch.po_no || "",
+      ksb_po_no: ch.jsons_po_no ? (ch.po_no ?? "") : "",
       po_date: ch.po_date ?? "",
+      product_code: ch.product_code ?? "",
+      draw_ref_no: ch.draw_ref_no ?? "",
       material_description: desc.trim(),
       quantity: qty,
       rate_inr: Number(firstPiece?.po_line?.unit_rate_inr ?? p.rate_inr),
@@ -171,6 +194,12 @@ export function DispatchClient({
           Generate Billable &amp; Non-Billable Delivery Challans and GST Tax Invoices matching Jai Engineering&apos;s printed formats.
         </p>
       </div>
+
+      <ProcessTrackBar
+        track={track}
+        onTrackChange={setTrack}
+        activeStep={tab === "invoices" ? 6 : 5}
+      />
 
       <div className="flex flex-wrap gap-2">
         <button
@@ -679,15 +708,33 @@ export function DispatchClient({
                     <td className="border border-slate-500 p-2 text-center align-top">1</td>
                     <td className="border border-slate-500 p-3 space-y-1.5 min-h-[160px]">
                       <div className="font-semibold">
-                        {comp?.component_name} {comp?.size_label} ({varnt?.material_grade ?? "FG260"})
+                        {comp?.name} {comp?.size_label} ({varnt?.material_grade ?? "FG260"})
                       </div>
                       <div className="font-mono">
                         {comp?.base_drawing_no} {comp?.drawing_rev}
                       </div>
                       <div className="font-mono">
                         [{varnt?.in_code ?? "—"}]
+                        {printChallan.draw_ref_no ? ` ${printChallan.draw_ref_no}` : ""}
                         {printChallan.raw_code_ref ? ` Raw Code - ${printChallan.raw_code_ref}` : ""}
                       </div>
+                      {printChallan.product_code && (
+                        <div className="font-mono">PC - {printChallan.product_code}</div>
+                      )}
+                      {printChallan.jsons_po_no && (
+                        <div className="font-mono text-[11px]">
+                          <div>KSB P.O. - {printChallan.po_no ?? "—"}</div>
+                          <div>Jsons P.O. - {printChallan.jsons_po_no}</div>
+                        </div>
+                      )}
+                      {printChallan.pieces && printChallan.pieces.length > 0 && printChallan.jsons_po_no && (
+                        <div className="font-mono text-[11px] pt-1">
+                          Heat NO. -{" "}
+                          {printChallan.pieces
+                            .map((x) => `${x.piece?.heat_no ?? ""} (1 Nos)`)
+                            .join(", ")}
+                        </div>
+                      )}
                       {printChallan.challan_kind === "JOB_WORK_REGULAR" ? (
                         <div className="pt-2 space-y-0.5 font-mono">
                           <div>OK - {printChallan.ok_qty ?? totalQty} NOS</div>
@@ -777,6 +824,11 @@ export function DispatchClient({
                     PO NO:- <strong className="font-mono">{printInvoice.po_no ?? "—"}</strong>{" "}
                     · DATE:- {printInvoice.po_date ?? "—"}
                   </div>
+                  {printInvoice.ksb_po_no && (
+                    <div>
+                      KSB PO:- <strong className="font-mono">{printInvoice.ksb_po_no}</strong>
+                    </div>
+                  )}
                 </div>
               </div>
 

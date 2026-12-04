@@ -9,18 +9,20 @@ import {
   hydroCertificateCreateSchema,
   inspectionReportCreateSchema,
   inwardBatchCreateSchema,
+  lptCertificateCreateSchema,
   purchaseOrderCreateSchema,
+  purchaseOrderUpdateSchema,
   taxInvoiceCreateSchema,
 } from "@/lib/validation/schemas";
 import { inrAmountToWords } from "@/lib/utils/number-to-words";
 import type { ActionResult } from "@/types/erp";
 
 function revalidateAllErpPaths() {
-  revalidatePath("/");
-  revalidatePath("/orders");
-  revalidatePath("/production");
-  revalidatePath("/quality");
-  revalidatePath("/dispatch");
+  revalidatePath("/dashboard");
+  revalidatePath("/dashboard/orders");
+  revalidatePath("/dashboard/production");
+  revalidatePath("/dashboard/quality");
+  revalidatePath("/dashboard/dispatch");
 }
 
 export async function createPurchaseOrderAction(
@@ -93,6 +95,10 @@ export async function createPurchaseOrderAction(
     flange_drg_no: d.flange_drg_no || null,
     hydro_plan_ref: d.hydro_plan_ref || null,
     material_wt_kg: d.material_wt_kg ?? null,
+    product_code: d.product_code || null,
+    jsons_po_seq_no: d.jsons_po_seq_no || null,
+    draw_ref_no: d.draw_ref_no || null,
+    ksb_despatch_month: d.ksb_despatch_month || null,
     flange_confirmed: d.flange_confirmed,
     flange_standard_override: d.flange_standard_override || null,
     remarks: d.remarks || null,
@@ -104,6 +110,88 @@ export async function createPurchaseOrderAction(
 
   revalidateAllErpPaths();
   return { ok: true, data: { id: po.id } };
+}
+
+export async function updatePurchaseOrderAction(
+  payload: unknown
+): Promise<ActionResult<{ id: string }>> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: "Configure .env.local to update Purchase Orders." };
+  }
+
+  try {
+    await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "STORE_DISPATCH"]);
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const parsed = purchaseOrderUpdateSchema.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: "Please fix highlighted Purchase Order fields.",
+      fieldErrors: parsed.error.flatten().fieldErrors,
+    };
+  }
+
+  const d = parsed.data;
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const { error: poErr } = await supabase
+    .from("purchase_orders")
+    .update({
+      flow_type: d.flow_type,
+      customer_id: d.customer_id,
+      end_oem_id: d.end_oem_id,
+      ksb_po_no: d.ksb_po_no,
+      ksb_po_date: d.ksb_po_date || null,
+      foundry_po_ref: d.foundry_po_ref || null,
+      payment_terms: d.payment_terms || null,
+      delivery_terms: d.delivery_terms || null,
+      buyer_contact_name: d.buyer_contact_name || null,
+      priority: d.priority,
+      financial_year: d.financial_year,
+      remarks: d.remarks || null,
+    })
+    .eq("id", d.purchase_order_id);
+
+  if (poErr) {
+    return { ok: false, error: poErr.message };
+  }
+
+  const { error: lineErr } = await supabase
+    .from("po_line_items")
+    .update({
+      line_item_no: d.line_item_no,
+      component_id: d.component_id,
+      variant_id: d.variant_id || null,
+      ksb_ordered_qty: d.ksb_ordered_qty,
+      unit_rate_inr: d.unit_rate_inr,
+      ksb_required_month: d.ksb_required_month || null,
+      delivery_date: d.delivery_date || null,
+      production_order_no: d.production_order_no || null,
+      raw_material_code: d.raw_material_code || null,
+      inspection_info: d.inspection_info || null,
+      flange_drg_no: d.flange_drg_no || null,
+      hydro_plan_ref: d.hydro_plan_ref || null,
+      material_wt_kg: d.material_wt_kg ?? null,
+      product_code: d.product_code || null,
+      jsons_po_seq_no: d.jsons_po_seq_no || null,
+      draw_ref_no: d.draw_ref_no || null,
+      ksb_despatch_month: d.ksb_despatch_month || null,
+      flange_confirmed: d.flange_confirmed,
+      flange_standard_override: d.flange_standard_override || null,
+      remarks: d.remarks || null,
+    })
+    .eq("id", d.po_line_item_id);
+
+  if (lineErr) {
+    return { ok: false, error: lineErr.message };
+  }
+
+  revalidateAllErpPaths();
+  return { ok: true, data: { id: d.purchase_order_id } };
 }
 
 export async function logInwardBatchAction(
@@ -143,6 +231,11 @@ export async function logInwardBatchAction(
       received_date: d.received_date,
       received_qty: d.pieces.length,
       ksb_batch_ref: d.ksb_batch_ref || null,
+      jsons_dc_no: d.jsons_dc_no || null,
+      jsons_dc_date: d.jsons_dc_date || null,
+      goods_value_inr: d.goods_value_inr ?? null,
+      nature_of_processing: d.nature_of_processing || null,
+      expected_duration_days: d.expected_duration_days ?? 365,
       entered_by: actorId,
     })
     .select("id")
@@ -158,6 +251,7 @@ export async function logInwardBatchAction(
     jai_serial_no: p.jai_serial_no,
     heat_no: p.heat_no,
     po_piece_ref: p.po_piece_ref || null,
+    jsons_po_seq_ref: p.jsons_po_seq_ref || null,
     current_status: p.incoming_crack ? "CRACK_REJECTED" : "RECEIVED",
     incoming_crack_note: p.incoming_crack_note || null,
   }));
@@ -430,6 +524,9 @@ export async function createDeliveryChallanAction(
       consignee_id: d.consignee_id,
       po_no: d.po_no || null,
       po_date: d.po_date || null,
+      jsons_po_no: d.jsons_po_no || null,
+      product_code: d.product_code || null,
+      draw_ref_no: d.draw_ref_no || null,
       vehicle_no: d.vehicle_no || null,
       ok_qty: d.ok_qty,
       crack_qty: d.crack_qty,
@@ -515,6 +612,9 @@ export async function createTaxInvoiceAction(
       customer_id: d.customer_id,
       po_no: d.po_no || null,
       po_date: d.po_date || null,
+      ksb_po_no: d.ksb_po_no || null,
+      product_code: d.product_code || null,
+      draw_ref_no: d.draw_ref_no || null,
       hsn_code: d.hsn_code,
       material_description: d.material_description,
       quantity: d.quantity,
@@ -539,4 +639,77 @@ export async function createTaxInvoiceAction(
 
   revalidateAllErpPaths();
   return { ok: true, data: { id: inv.id } };
+}
+
+export async function createLptCertificateAction(
+  payload: unknown
+): Promise<ActionResult<{ id: string }>> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: "Supabase not configured." };
+  }
+
+  let actorId: string | null = null;
+  try {
+    const viewer = await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "QA_NDT_ENGINEER"]);
+    actorId = viewer.userId;
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const parsed = lptCertificateCreateSchema.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: "Please fix highlighted LPT Certificate fields.",
+      fieldErrors: parsed.error.flatten().fieldErrors,
+    };
+  }
+
+  const d = parsed.data;
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const { data: cert, error: certErr } = await supabase
+    .from("lpt_certificates")
+    .insert({
+      certificate_no: d.certificate_no,
+      format_code: "JAI/DP/001",
+      client_customer_id: d.client_customer_id,
+      po_sequence_no: d.po_sequence_no || null,
+      ksb_po_no: d.ksb_po_no || null,
+      our_challan_no: d.our_challan_no || null,
+      total_qty: d.total_qty,
+      test_date: d.test_date,
+      procedure_ref: d.procedure_ref,
+      cleaner_make: d.cleaner_make,
+      cleaner_batch: d.cleaner_batch,
+      cleaner_mfg: d.cleaner_mfg,
+      cleaner_expiry: d.cleaner_expiry,
+      penetrant_make: d.penetrant_make,
+      penetrant_batch: d.penetrant_batch,
+      penetrant_mfg: d.penetrant_mfg,
+      penetrant_expiry: d.penetrant_expiry,
+      developer_make: d.developer_make,
+      developer_batch: d.developer_batch,
+      developer_mfg: d.developer_mfg,
+      developer_expiry: d.developer_expiry,
+      penetration_time: d.penetration_time,
+      bleed_out_time: d.bleed_out_time,
+      temperature: d.temperature,
+      acceptance_standard: d.acceptance_standard,
+      component_status: d.component_status,
+      examination_area: d.examination_area,
+      ndt_level2_cert_ref: d.ndt_level2_cert_ref,
+      pieces_json: d.pieces_json,
+      inspected_by: actorId,
+    })
+    .select("id")
+    .single();
+
+  if (certErr || !cert) {
+    return { ok: false, error: certErr?.message ?? "Failed to create LPT Certificate." };
+  }
+
+  revalidateAllErpPaths();
+  return { ok: true, data: { id: cert.id } };
 }

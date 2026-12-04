@@ -32,8 +32,12 @@ async function LoginContent() {
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="text-sm text-slate-500">Checking session…</div>}>
-      <LoginContent />
-    </Suspense>
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-10 px-4">
+      <div className="mx-auto w-full max-w-2xl">
+        <Suspense fallback={<div className="text-sm text-slate-500">Checking session…</div>}>
+          <LoginContent />
+        </Suspense>
+      </div>
+    </div>
   );
 }

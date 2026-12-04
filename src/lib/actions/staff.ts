@@ -49,7 +49,7 @@ export async function updateStaffRoleAction(
     }
 
     revalidatePath("/login");
-    revalidatePath("/");
+    revalidatePath("/dashboard");
     return { ok: true };
   } catch (err) {
     return {

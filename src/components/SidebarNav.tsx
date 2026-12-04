@@ -17,23 +17,23 @@ const NAV_GROUPS = [
   {
     label: "Core Masters",
     items: [
-      { href: "/", label: "Overview", icon: LayoutDashboard },
-      { href: "/customers", label: "Customer Companies", icon: Building2 },
-      { href: "/components", label: "Product Catalog (PDI)", icon: Layers },
+      { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
+      { href: "/dashboard/customers", label: "Customer Companies", icon: Building2 },
+      { href: "/dashboard/components", label: "Product Catalog (PDI)", icon: Layers },
     ],
   },
   {
     label: "End-to-End Job-Work Flow",
     items: [
-      { href: "/orders", label: "PO & Inward Ledger", icon: ClipboardList },
-      { href: "/production", label: "Machining & Rework", icon: Cog },
-      { href: "/quality", label: "Quality, Hydro & LPT", icon: FileCheck2 },
-      { href: "/dispatch", label: "Delivery Challans", icon: Truck },
+      { href: "/dashboard/orders", label: "PO & Inward Ledger", icon: ClipboardList },
+      { href: "/dashboard/production", label: "Machining & Rework", icon: Cog },
+      { href: "/dashboard/quality", label: "Quality, Hydro & LPT", icon: FileCheck2 },
+      { href: "/dashboard/dispatch", label: "Delivery Challans", icon: Truck },
     ],
   },
   {
     label: "System",
-    items: [{ href: "/settings/supabase", label: "Supabase & Schema", icon: Database }],
+    items: [{ href: "/dashboard/settings/supabase", label: "Supabase & Schema", icon: Database }],
   },
 ];
 
@@ -41,7 +41,7 @@ export function SidebarNav() {
   const pathname = usePathname();
 
   return (
-    <nav className="p-3 space-y-5 overflow-y-auto">
+    <nav className="flex-1 min-h-0 p-3 space-y-5 overflow-y-auto">
       {NAV_GROUPS.map((group) => (
         <div key={group.label}>
           <div className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -50,8 +50,8 @@ export function SidebarNav() {
           <ul className="space-y-0.5">
             {group.items.map((item) => {
               const active =
-                item.href === "/"
-                  ? pathname === "/"
+                item.href === "/dashboard"
+                  ? pathname === "/dashboard"
                   : pathname.startsWith(item.href);
               const Icon = item.icon;
               return (

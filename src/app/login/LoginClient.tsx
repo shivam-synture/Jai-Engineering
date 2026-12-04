@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { updateStaffRoleAction } from "@/lib/actions/staff";
 import type { AppRole } from "@/types/erp";
@@ -59,6 +59,7 @@ export function LoginClient({
   staffList: StaffProfileRow[];
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -105,7 +106,12 @@ export function LoginClient({
       if (err) {
         setError(err.message);
       } else {
-        router.push("/");
+        const nextPath = searchParams.get("next");
+        const safeNext =
+          nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
+            ? nextPath
+            : "/dashboard";
+        router.push(safeNext);
         router.refresh();
       }
     } else {
@@ -135,6 +141,7 @@ export function LoginClient({
     const supabase = createSupabaseBrowserClient();
     if (!supabase) return;
     await supabase.auth.signOut();
+    router.push("/login");
     router.refresh();
   }
 

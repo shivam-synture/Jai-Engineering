@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   createInspectionReportAction,
   updatePieceStatusAction,
@@ -13,6 +13,7 @@ import type {
 } from "@/lib/dal/operations";
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
+import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
 import { Cog, FileText, Printer } from "lucide-react";
 
 const PIECE_STATUSES = [
@@ -37,13 +38,24 @@ export function ProductionClient({
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
+  const [track, setTrack] = useState<CustomerTrack>(
+    initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
+  );
   const [isPending, startTransition] = useTransition();
   const [tab, setTab] = useState<"inpir" | "pieces">("inpir");
   const [printReport, setPrintReport] = useState<InspectionReportRow | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
 
-  const activePieces = pieces.filter(
+  const trackPieces = pieces.filter((p) => {
+    if (track === "KSB") return p.po_line?.purchase_order?.flow_type === "DIRECT";
+    if (track === "JSONS") return p.po_line?.purchase_order?.flow_type === "FOUNDRY_MEDIATED";
+    return true;
+  });
+
+  const activePieces = trackPieces.filter(
     (p) =>
       p.current_status !== "DISPATCHED_BILLABLE" &&
       p.current_status !== "RETURNED_NON_BILLABLE"
@@ -52,11 +64,13 @@ export function ProductionClient({
   const [selectedPieceId, setSelectedPieceId] = useState<string>(
     activePieces[0]?.id ?? ""
   );
-  const selectedPiece = pieces.find((p) => p.id === selectedPieceId);
+  const selectedPiece = trackPieces.find((p) => p.id === selectedPieceId) ?? activePieces[0];
   const selectedCompId = selectedPiece?.po_line?.component?.id ?? "";
   const compParams = paramsByComponent[selectedCompId] ?? [];
 
-  const [reportNo, setReportNo] = useState("JAI/INPIR/028");
+  const [reportNo, setReportNo] = useState(
+    track === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028"
+  );
   const [opStartDate, setOpStartDate] = useState(
     new Date().toISOString().slice(0, 10)
   );
@@ -130,6 +144,15 @@ export function ProductionClient({
         </p>
       </div>
 
+      <ProcessTrackBar
+        track={track}
+        onTrackChange={(t) => {
+          setTrack(t);
+          setReportNo(t === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028");
+        }}
+        activeStep={2}
+      />
+
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
@@ -140,7 +163,7 @@ export function ProductionClient({
               : "bg-white text-slate-700 border-slate-300"
           }`}
         >
-          1st Piece Inspection (JAI/INPIR/028)
+          1st Piece Inspection ({track === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028"})
         </button>
         <button
           type="button"
@@ -151,7 +174,7 @@ export function ProductionClient({
               : "bg-white text-slate-700 border-slate-300"
           }`}
         >
-          Shop-Floor Piece Status ({pieces.length})
+          Shop-Floor Piece Status ({trackPieces.length})
         </button>
       </div>
 
@@ -204,7 +227,7 @@ export function ProductionClient({
                       <option key={p.id} value={p.id}>
                         Sr.No.{p.jai_serial_no} ({p.heat_no}) — PO{" "}
                         {p.po_line?.purchase_order?.ksb_po_no} ·{" "}
-                        {p.po_line?.component?.component_name}{" "}
+                        {p.po_line?.component?.name}{" "}
                         {p.po_line?.component?.size_label}
                       </option>
                     ))}
@@ -370,7 +393,7 @@ export function ProductionClient({
                   >
                     <div>
                       <span className="font-mono font-bold text-slate-900">{r.report_no}</span>{" "}
-                      · {r.component?.component_name} ({r.component?.size_label}) ·{" "}
+                      · {r.component?.name} ({r.component?.size_label}) ·{" "}
                       {r.customer?.company_name} · Qty: {r.total_qty ?? "—"} · Date:{" "}
                       {r.operation_start_date ?? r.inspection_date}
                     </div>
@@ -400,13 +423,13 @@ export function ProductionClient({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {pieces.map((p) => (
+              {trackPieces.map((p) => (
                 <tr key={p.id}>
                   <td className="py-2 px-3 font-mono font-bold">Sr.No.{p.jai_serial_no}</td>
                   <td className="py-2 px-3 font-mono">{p.heat_no}</td>
                   <td className="py-2 px-3">
                     <div className="font-medium text-slate-900">
-                      {p.po_line?.component?.component_name} ({p.po_line?.component?.size_label})
+                      {p.po_line?.component?.name} ({p.po_line?.component?.size_label})
                     </div>
                     <div className="text-[11px] text-slate-500 font-mono">
                       PO {p.po_line?.purchase_order?.ksb_po_no}
@@ -459,7 +482,7 @@ export function ProductionClient({
                 <div className="font-bold text-sm">1ST PIECE INSPECTION REPORT</div>
                 <div>Customer name: {printReport.customer?.company_name}</div>
                 <div>
-                  Item Description: {printReport.component?.component_name}{" "}
+                  Item Description: {printReport.component?.name}{" "}
                   {printReport.component?.size_label}
                 </div>
                 <div>

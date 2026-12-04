@@ -45,45 +45,52 @@ export async function createCustomerAction(
   }
 
   const { contacts, ...fields } = parsed.data;
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+  try {
+    const supabase = await createSupabaseServerClient();
+    if (!supabase) return { ok: false, error: "Supabase client unavailable." };
 
-  const { data: created, error } = await supabase
-    .from("customers")
-    .insert({
-      ...fields,
-      parent_company_id: fields.parent_company_id || null,
-      default_oem_id: fields.default_oem_id || null,
-      contact_email: fields.contact_email || null,
-      created_by: actorId,
-    })
-    .select("*")
-    .single();
+    const { data: created, error } = await supabase
+      .from("customers")
+      .insert({
+        ...fields,
+        parent_company_id: fields.parent_company_id || null,
+        default_oem_id: fields.default_oem_id || null,
+        contact_email: fields.contact_email || null,
+        created_by: actorId,
+      })
+      .select("*")
+      .single();
 
-  if (error || !created) {
-    return { ok: false, error: formatDbError(error ?? { message: "Insert failed" }) };
-  }
-
-  if (contacts && contacts.length > 0) {
-    const { error: contactErr } = await supabase.from("customer_contacts").insert(
-      contacts.map((c) => ({
-        customer_id: created.id,
-        contact_name: c.contact_name,
-        department: c.department,
-        designation: c.designation || null,
-        phone: c.phone || null,
-        email: c.email || null,
-        is_primary: c.is_primary,
-      }))
-    );
-    if (contactErr) {
-      return { ok: false, error: `Customer created, but contacts failed: ${contactErr.message}` };
+    if (error || !created) {
+      return { ok: false, error: formatDbError(error ?? { message: "Insert failed" }) };
     }
-  }
 
-  revalidatePath("/customers");
-  revalidatePath("/");
-  return { ok: true, data: created as Customer };
+    if (contacts && contacts.length > 0) {
+      const { error: contactErr } = await supabase.from("customer_contacts").insert(
+        contacts.map((c) => ({
+          customer_id: created.id,
+          contact_name: c.contact_name,
+          department: c.department,
+          designation: c.designation || null,
+          phone: c.phone || null,
+          email: c.email || null,
+          is_primary: c.is_primary,
+        }))
+      );
+      if (contactErr) {
+        return { ok: false, error: `Customer created, but contacts failed: ${contactErr.message}` };
+      }
+    }
+
+    revalidatePath("/dashboard/customers");
+    revalidatePath("/dashboard");
+    return { ok: true, data: created as Customer };
+  } catch (e) {
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : "Unexpected server error while creating customer.",
+    };
+  }
 }
 
 export async function updateCustomerAction(
@@ -150,9 +157,9 @@ export async function updateCustomerAction(
     }
   }
 
-  revalidatePath("/customers");
-  revalidatePath(`/customers/${id}`);
-  revalidatePath("/");
+  revalidatePath("/dashboard/customers");
+  revalidatePath(`/dashboard/customers/${id}`);
+  revalidatePath("/dashboard");
   return { ok: true, data: updated as Customer };
 }
 
@@ -179,7 +186,7 @@ export async function toggleCustomerActiveAction(
 
   if (error) return { ok: false, error: formatDbError(error) };
 
-  revalidatePath("/customers");
+  revalidatePath("/dashboard/customers");
   return { ok: true };
 }
 
@@ -199,6 +206,6 @@ export async function deleteCustomerAction(id: string): Promise<ActionResult> {
   const { error } = await supabase.from("customers").delete().eq("id", id);
   if (error) return { ok: false, error: formatDbError(error) };
 
-  revalidatePath("/customers");
+  revalidatePath("/dashboard/customers");
   return { ok: true };
 }

@@ -8,13 +8,21 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
   await connection();
   const viewer = await getViewerContext();
 
+  if (viewer.configured && !viewer.authenticated) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-center">
+        <main className="mx-auto w-full max-w-2xl px-4 py-8">{children}</main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 text-slate-900">
       {/* Left Navigation Sidebar */}
-      <aside className="w-full lg:w-64 shrink-0 bg-slate-900 text-slate-100 flex flex-col border-b lg:border-b-0 lg:border-r border-slate-800">
-        <div className="px-4 py-4 border-b border-slate-800 flex items-center justify-between lg:block">
+      <aside className="no-print w-full lg:w-64 lg:sticky lg:top-0 lg:h-screen shrink-0 bg-slate-900 text-slate-100 flex flex-col border-b lg:border-b-0 lg:border-r border-slate-800">
+        <div className="px-4 py-4 border-b border-slate-800 flex items-center justify-between lg:block shrink-0">
           <div>
-            <Link href="/" className="flex items-center gap-2.5 group">
+            <Link href="/dashboard" className="flex items-center gap-2.5 group">
               <span className="inline-flex h-8 w-8 items-center justify-center rounded bg-blue-600 font-mono text-sm font-bold text-white">
                 JE
               </span>
@@ -32,10 +40,10 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
 
         <SidebarNav />
 
-        <div className="mt-auto p-3 border-t border-slate-800 text-xs">
+        <div className="mt-auto shrink-0 p-3 border-t border-slate-800 text-xs">
           {!viewer.configured ? (
             <Link
-              href="/settings/supabase"
+              href="/dashboard/settings/supabase"
               className="flex items-center gap-2 rounded-md bg-amber-950/60 border border-amber-700/60 px-2.5 py-2 text-amber-200 hover:bg-amber-900/60 transition-colors"
             >
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
@@ -86,7 +94,7 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
               </span>
             </div>
             <Link
-              href="/settings/supabase"
+              href="/dashboard/settings/supabase"
               className="font-medium text-amber-900 underline hover:text-amber-700"
             >
               Setup Guide →

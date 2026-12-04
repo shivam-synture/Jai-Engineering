@@ -16,6 +16,7 @@ async function OrdersContent() {
   return (
     <OrdersClient
       rows={ops.poBalances}
+      poLineDetails={ops.poLineDetails}
       pieces={ops.pieces}
       customers={custRes.customers}
       components={compRes.items}
