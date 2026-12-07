@@ -82,7 +82,7 @@ export function DispatchClient({
     ksb_po_no: "",
     product_code: "",
     draw_ref_no: "",
-    hsn_code: "9988",
+    hsn_code: "",
     material_description: "",
     quantity: 4,
     rate_inr: 4285,
@@ -509,10 +509,11 @@ export function DispatchClient({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">HSN Code</label>
+                <label className="block font-medium text-slate-700 mb-1">HSN Code (Optional)</label>
                 <input
                   value={invForm.hsn_code}
                   onChange={(e) => setInvForm((p) => ({ ...p, hsn_code: e.target.value }))}
+                  placeholder="Optional (e.g. 9988)"
                   className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
                 />
               </div>
@@ -852,7 +853,7 @@ export function DispatchClient({
                       {printInvoice.material_description}
                     </td>
                     <td className="p-2 border-r border-slate-500 text-center align-top font-mono">
-                      {printInvoice.hsn_code}
+                      {printInvoice.hsn_code || "—"}
                     </td>
                     <td className="p-2 border-r border-slate-500 text-right align-top num">
                       {printInvoice.quantity}

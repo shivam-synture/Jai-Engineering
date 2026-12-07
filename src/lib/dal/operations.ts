@@ -130,16 +130,15 @@ export interface InspectionReportRow {
   report_no: string;
   report_kind: string;
   format_code: string;
-  po_line_item_id: string | null;
   component_id: string;
   customer_id: string;
-  inspection_date: string;
+  report_date: string;
   operation_start_date: string | null;
   challan_no: string | null;
   total_qty: number | null;
   hydro_note: string | null;
   crack_remarks: string | null;
-  overall_result: string;
+  status: string;
   created_at: string;
   component?: {
     name: string;
@@ -531,6 +530,9 @@ export interface ComponentParamRow {
   seq_no: number;
   param_name: string;
   instrument_code: string;
+  nominal_value: number | null;
+  spec_text: string | null;
+  feature_group: string;
 }
 
 export async function listComponentParamsByIds(
@@ -543,7 +545,7 @@ export async function listComponentParamsByIds(
   const unique = Array.from(new Set(componentIds));
   const { data } = await supabase
     .from("component_inspection_params")
-    .select("id, component_id, seq_no, param_name, instrument_code")
+    .select("id, component_id, seq_no, param_name, instrument_code, nominal_value, spec_text, feature_group")
     .in("component_id", unique)
     .order("seq_no", { ascending: true });
 

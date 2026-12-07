@@ -342,16 +342,15 @@ export async function createInspectionReportAction(
       report_no: d.report_no,
       report_kind: d.report_kind,
       format_code: d.format_code,
-      po_line_item_id: d.po_line_item_id || null,
       component_id: d.component_id,
       customer_id: d.customer_id,
-      inspection_date: d.inspection_date,
+      report_date: d.inspection_date,
       operation_start_date: d.operation_start_date || null,
       challan_no: d.challan_no || null,
       total_qty: d.total_qty ?? null,
       hydro_note: d.hydro_note || null,
       crack_remarks: d.crack_remarks || null,
-      overall_result: d.overall_result,
+      status: d.overall_result,
       inspected_by: actorId,
     })
     .select("id")
@@ -394,6 +393,101 @@ export async function createInspectionReportAction(
   return { ok: true, data: { id: report.id } };
 }
 
+export async function updateInspectionReportAction(
+  reportId: string,
+  payload: unknown
+): Promise<ActionResult<{ id: string }>> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: "Supabase not configured." };
+  }
+
+  let actorId: string | null = null;
+  try {
+    const viewer = await requireAuthorizedStaff([
+      "ADMIN",
+      "SUPERVISOR",
+      "QA_NDT_ENGINEER",
+      "OPERATOR",
+    ]);
+    actorId = viewer.userId;
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const parsed = inspectionReportCreateSchema.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: "Please fix highlighted Inspection Report fields.",
+      fieldErrors: parsed.error.flatten().fieldErrors,
+    };
+  }
+
+  const d = parsed.data;
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const { error: repErr } = await supabase
+    .from("inspection_reports")
+    .update({
+      report_no: d.report_no,
+      report_kind: d.report_kind,
+      format_code: d.format_code,
+      component_id: d.component_id,
+      customer_id: d.customer_id,
+      report_date: d.inspection_date,
+      operation_start_date: d.operation_start_date || null,
+      challan_no: d.challan_no || null,
+      total_qty: d.total_qty ?? null,
+      hydro_note: d.hydro_note || null,
+      crack_remarks: d.crack_remarks || null,
+      status: d.overall_result,
+      inspected_by: actorId,
+    })
+    .eq("id", reportId);
+
+  if (repErr) {
+    return { ok: false, error: repErr.message };
+  }
+
+  const { error: delErr } = await supabase
+    .from("inspection_observations")
+    .delete()
+    .eq("report_id", reportId);
+  if (delErr) return { ok: false, error: delErr.message };
+
+  const obsPayload = d.observations.map((o) => ({
+    report_id: reportId,
+    casting_piece_id: o.casting_piece_id,
+    param_id: o.param_id,
+    observed_text: o.observed_text || null,
+    observed_numeric: o.observed_numeric ?? null,
+    is_pass: o.is_pass,
+    machine_no: o.machine_no || null,
+    operator_name: o.operator_name || null,
+  }));
+
+  const { error: obsErr } = await supabase
+    .from("inspection_observations")
+    .insert(obsPayload);
+  if (obsErr) return { ok: false, error: obsErr.message };
+
+  const pieceIds = Array.from(new Set(d.observations.map((o) => o.casting_piece_id)));
+  if (d.report_kind === "PDI") {
+    for (const pid of pieceIds) {
+      const pieceObs = d.observations.filter((o) => o.casting_piece_id === pid);
+      const anyFail = pieceObs.some((o) => !o.is_pass);
+      await supabase
+        .from("casting_pieces")
+        .update({ current_status: anyFail ? "CRACK_REJECTED" : "PDI_OK" })
+        .eq("id", pid);
+    }
+  }
+
+  revalidateAllErpPaths();
+  return { ok: true, data: { id: reportId } };
+}
+
 export async function createHydroCertificateAction(
   payload: unknown
 ): Promise<ActionResult<{ id: string }>> {
@@ -431,12 +525,16 @@ export async function createHydroCertificateAction(
   if (gaugeErr || !gauge) {
     return { ok: false, error: "Selected pressure gauge not found." };
   }
-  if (gauge.status !== "CALIBRATED" || gauge.cal_due_date < d.test_date) {
+  const isGaugeUsable = gauge.status === "ACTIVE" || gauge.status === "DUE_SOON";
+  if (!isGaugeUsable || gauge.cal_due_date < d.test_date) {
     return {
       ok: false,
       error: `Calibration Gate Blocked: Gauge ${gauge.ident_no} is ${gauge.status} (Due: ${gauge.cal_due_date}).`,
     };
   }
+
+  const okQty = d.ok_qty ?? d.piece_ids.length;
+  const leakageQty = d.leakage_qty ?? 0;
 
   const { data: cert, error: certErr } = await supabase
     .from("hydro_certificates")
@@ -457,9 +555,9 @@ export async function createHydroCertificateAction(
       temperature: d.temperature,
       test_medium: d.test_medium,
       remarks: d.remarks,
-      ok_qty: d.piece_ids.length,
-      leakage_qty: 0,
-      overall_result: "PASS",
+      ok_qty: okQty,
+      leakage_qty: leakageQty,
+      overall_result: leakageQty > 0 ? "FAIL" : "PASS",
       inspected_by: actorId,
     })
     .select("id")
@@ -483,8 +581,122 @@ export async function createHydroCertificateAction(
     .update({ current_status: "HYDRO_OK" })
     .in("id", d.piece_ids);
 
+  if (d.piece_heat_codes) {
+    for (const pid of d.piece_ids) {
+      const hc = d.piece_heat_codes[pid];
+      if (hc) {
+        await supabase.from("casting_pieces").update({ heat_no: hc }).eq("id", pid);
+      }
+    }
+  }
+
   revalidateAllErpPaths();
   return { ok: true, data: { id: cert.id } };
+}
+
+export async function updateHydroCertificateAction(
+  certId: string,
+  payload: unknown
+): Promise<ActionResult<{ id: string }>> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: "Supabase not configured." };
+  }
+
+  try {
+    await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "QA_NDT_ENGINEER"]);
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const parsed = hydroCertificateCreateSchema.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: "Please fix highlighted Hydro Certificate fields.",
+      fieldErrors: parsed.error.flatten().fieldErrors,
+    };
+  }
+
+  const d = parsed.data;
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const { data: gauge, error: gaugeErr } = await supabase
+    .from("instruments")
+    .select("id, ident_no, last_cal_date, cal_due_date, status")
+    .eq("id", d.pressure_gauge_id)
+    .single();
+
+  if (gaugeErr || !gauge) {
+    return { ok: false, error: "Selected pressure gauge not found." };
+  }
+  const isGaugeUsable = gauge.status === "ACTIVE" || gauge.status === "DUE_SOON";
+  if (!isGaugeUsable || gauge.cal_due_date < d.test_date) {
+    return {
+      ok: false,
+      error: `Calibration Gate Blocked: Gauge ${gauge.ident_no} is ${gauge.status} (Due: ${gauge.cal_due_date}).`,
+    };
+  }
+
+  const okQty = d.ok_qty ?? d.piece_ids.length;
+  const leakageQty = d.leakage_qty ?? 0;
+
+  const { error: updErr } = await supabase
+    .from("hydro_certificates")
+    .update({
+      certificate_no: d.certificate_no,
+      client_customer_id: d.client_customer_id,
+      test_date: d.test_date,
+      witness_date: d.witness_date || d.test_date,
+      test_plan_ref: d.test_plan_ref,
+      test_pressure_kgcm2: d.test_pressure_kgcm2,
+      holding_minutes: d.holding_minutes,
+      pressure_gauge_id: gauge.id,
+      gauge_cal_date_snap: gauge.last_cal_date,
+      gauge_due_date_snap: gauge.cal_due_date,
+      challan_no: d.challan_no || null,
+      po_no: d.po_no || null,
+      po_qty: d.po_qty ?? d.piece_ids.length,
+      temperature: d.temperature,
+      test_medium: d.test_medium,
+      remarks: d.remarks,
+      ok_qty: okQty,
+      leakage_qty: leakageQty,
+      overall_result: leakageQty > 0 ? "FAIL" : "PASS",
+    })
+    .eq("id", certId);
+
+  if (updErr) {
+    return { ok: false, error: updErr.message };
+  }
+
+  await supabase.from("hydro_certificate_pieces").delete().eq("hydro_cert_id", certId);
+
+  const { error: linkErr } = await supabase.from("hydro_certificate_pieces").insert(
+    d.piece_ids.map((pid) => ({
+      hydro_cert_id: certId,
+      casting_piece_id: pid,
+      piece_result: "OK",
+    }))
+  );
+  if (linkErr) return { ok: false, error: linkErr.message };
+
+  await supabase
+    .from("casting_pieces")
+    .update({ current_status: "HYDRO_OK" })
+    .in("id", d.piece_ids);
+
+  if (d.piece_heat_codes) {
+    for (const pid of d.piece_ids) {
+      const hc = d.piece_heat_codes[pid];
+      if (hc) {
+        await supabase.from("casting_pieces").update({ heat_no: hc }).eq("id", pid);
+      }
+    }
+  }
+
+  revalidateAllErpPaths();
+  return { ok: true, data: { id: certId } };
 }
 
 export async function createDeliveryChallanAction(
@@ -615,7 +827,7 @@ export async function createTaxInvoiceAction(
       ksb_po_no: d.ksb_po_no || null,
       product_code: d.product_code || null,
       draw_ref_no: d.draw_ref_no || null,
-      hsn_code: d.hsn_code,
+      hsn_code: d.hsn_code || null,
       material_description: d.material_description,
       quantity: d.quantity,
       rate_inr: d.rate_inr,

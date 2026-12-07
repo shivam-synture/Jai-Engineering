@@ -105,7 +105,7 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
             <div className="bg-white border-b border-slate-200 px-4 lg:px-8 py-2 text-xs text-slate-600 flex items-center justify-between">
               <div className="flex items-center gap-1.5">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Supabase Connected</span>
+                <span>Database Connected</span>
                 <span className="text-slate-300">·</span>
                 <span>FY 2026-27</span>
               </div>

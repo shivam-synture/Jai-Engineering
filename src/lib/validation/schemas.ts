@@ -261,7 +261,10 @@ export const hydroCertificateCreateSchema = z.object({
   temperature: z.string().trim().max(32).default("Ambient"),
   test_medium: z.string().trim().max(32).default("Water"),
   remarks: z.string().trim().max(240).default("NO LEAKAGE & PRESSURE DROP OBSERVED IN TEST DURATION"),
+  ok_qty: z.coerce.number().int().min(0).optional().nullable(),
+  leakage_qty: z.coerce.number().int().min(0).optional().nullable(),
   piece_ids: z.array(z.string().uuid()).min(1, "Select at least one casting piece"),
+  piece_heat_codes: z.record(z.string().uuid(), z.string().trim().min(1).max(32)).optional(),
 });
 
 export const deliveryChallanCreateSchema = z.object({
@@ -292,7 +295,7 @@ export const taxInvoiceCreateSchema = z.object({
   ksb_po_no: z.string().trim().max(120).optional().nullable(),
   product_code: z.string().trim().max(60).optional().nullable(),
   draw_ref_no: z.string().trim().max(60).optional().nullable(),
-  hsn_code: z.string().trim().min(2).max(16).default("9988"),
+  hsn_code: z.string().trim().max(16).optional().nullable(),
   material_description: z.string().trim().min(2),
   quantity: z.coerce.number().int().min(1),
   rate_inr: z.coerce.number().min(0),

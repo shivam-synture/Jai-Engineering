@@ -6,6 +6,8 @@ import {
   createHydroCertificateAction,
   createInspectionReportAction,
   createLptCertificateAction,
+  updateHydroCertificateAction,
+  updateInspectionReportAction,
 } from "@/lib/actions/operations";
 import type {
   CastingPieceRow,
@@ -19,7 +21,8 @@ import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { CompanyStamp } from "@/components/CompanyStamp";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
-import { FileCheck2, Gauge, Printer, ShieldCheck } from "lucide-react";
+import { getDefaultObservationValue, nextDocNo } from "@/lib/utils/inspection-defaults";
+import { Edit3, FileCheck2, Gauge, Printer, ShieldCheck } from "lucide-react";
 
 export function QualityClient({
   pieces,
@@ -70,49 +73,168 @@ export function QualityClient({
   const [pdiPieceIds, setPdiPieceIds] = useState<string[]>(() =>
     activePieces.slice(0, 4).map((p) => p.id)
   );
-  const [pdiForm, setPdiForm] = useState({
-    report_no: track === "JSONS" ? "2026-27/582" : "2026-27/701",
+  const [pdiForm, setPdiForm] = useState(() => ({
+    report_no: nextDocNo(
+      pdiReports.map((r) => r.report_no),
+      track === "JSONS" ? "2026-27/582" : "2026-27/701"
+    ),
     format_code: track === "JSONS" ? "JAI/IR/023" : "JAI/IR/019",
-    challan_no: track === "JSONS" ? "26/533" : "26/645",
+    challan_no: nextDocNo(
+      pdiReports.map((r) => r.challan_no),
+      track === "JSONS" ? "26/533" : "26/645"
+    ),
     inspection_date: new Date().toISOString().slice(0, 10),
     hydro_note:
       track === "JSONS"
         ? "Note:- Hydro test not done."
         : "Note:- Hydro test done at 25.5 kg/cm2",
     crack_remarks: "",
-  });
+  }));
   const [pdiObs, setPdiObs] = useState<Record<string, Record<string, string>>>({});
   const [visualStatus, setVisualStatus] = useState<Record<string, "OK" | "CRACK">>({});
+  const [editingPdiId, setEditingPdiId] = useState<string | null>(null);
+
+  function loadPdiForEdit(r: InspectionReportRow) {
+    setEditingPdiId(r.id);
+    setPdiForm({
+      report_no: r.report_no,
+      format_code: r.format_code,
+      challan_no: r.challan_no ?? "",
+      inspection_date: r.report_date,
+      hydro_note: r.hydro_note ?? "",
+      crack_remarks: r.crack_remarks ?? "",
+    });
+    const obsList = r.observations ?? [];
+    const uniquePieceIds = Array.from(new Set(obsList.map((o) => o.casting_piece_id))).slice(0, 4);
+    if (uniquePieceIds.length > 0) setPdiPieceIds(uniquePieceIds);
+    const nextObs: Record<string, Record<string, string>> = {};
+    const nextVis: Record<string, "OK" | "CRACK"> = {};
+    for (const o of obsList) {
+      if (!nextObs[o.param_id]) nextObs[o.param_id] = {};
+      const val = o.observed_text ?? (o.observed_numeric != null ? String(o.observed_numeric) : "");
+      nextObs[o.param_id][o.casting_piece_id] = val;
+      if (o.param?.param_name.toLowerCase().includes("visual")) {
+        nextVis[o.casting_piece_id] = val.toUpperCase().includes("CRACK") ? "CRACK" : "OK";
+      }
+    }
+    setPdiObs(nextObs);
+    setVisualStatus(nextVis);
+    setErr(null);
+    setOkMsg(null);
+  }
 
   const selectedPdiPieces = activePieces.filter((p) => pdiPieceIds.includes(p.id)).slice(0, 4);
   const pdiCompId = selectedPdiPieces[0]?.po_line?.component?.id ?? "";
   const pdiParams = paramsByComponent[pdiCompId] ?? [];
 
   // Hydro State (JAI/HT/001)
+  const HYDRO_PRESSURE_PRESETS = ["25.5", "36", "117.3", "132.5", "163.5"];
+  const HYDRO_PLAN_PRESETS = ["QN 10439 & IT 02176 C REV. 4"];
+  const HYDRO_REMARK_PRESETS = [
+    "NO LEAKAGE & PRESSURE DROP OBSERVED IN TEST DURATION",
+    "PRESSURE DROP / LEAKAGE OBSERVED",
+    "RETESTED & FOUND OK",
+  ];
   const pressureGauges = instruments.filter((i) => i.category_prefix === "JAI/PRE");
+  const defaultGauge =
+    pressureGauges.find((g) => g.ident_no === "JAI/PRE/08" && (g.status === "ACTIVE" || g.status === "DUE_SOON")) ??
+    pressureGauges.find((g) => g.status === "ACTIVE" || g.status === "DUE_SOON") ??
+    pressureGauges[0] ??
+    instruments[0];
+  const [editingHydroId, setEditingHydroId] = useState<string | null>(null);
   const [hydroPieceIds, setHydroPieceIds] = useState<string[]>(() =>
     activePieces.slice(0, 4).map((p) => p.id)
   );
-  const [hydroForm, setHydroForm] = useState({
-    certificate_no: "JAI/HYD/2026-27/246",
+  const [hydroHeatCodes, setHydroHeatCodes] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const p of activePieces) {
+      map[p.id] = p.heat_no ?? "";
+    }
+    return map;
+  });
+  const defaultHydroClientId =
+    activePieces[0]?.po_line?.purchase_order?.end_oem_id ??
+    activePieces[0]?.po_line?.purchase_order?.customer_id ??
+    customers[0]?.id ??
+    "";
+  const [hydroForm, setHydroForm] = useState(() => ({
+    certificate_no: nextDocNo(
+      hydroCerts.map((c) => c.certificate_no),
+      "JAI/HYD/2026-27/246"
+    ),
+    client_customer_id: defaultHydroClientId,
     test_date: new Date().toISOString().slice(0, 10),
     witness_date: new Date().toISOString().slice(0, 10),
     test_plan_ref: "QN 10439 & IT 02176 C REV. 4",
     test_pressure_kgcm2: "25.5",
     holding_minutes: "30",
-    pressure_gauge_id: pressureGauges[0]?.id ?? instruments[0]?.id ?? "",
-    challan_no: "26/645",
+    pressure_gauge_id: defaultGauge?.id ?? "",
+    challan_no: nextDocNo(
+      hydroCerts.map((c) => c.challan_no),
+      "26/645"
+    ),
     po_no: selectedPdiPieces[0]?.po_line?.purchase_order?.ksb_po_no ?? "",
     temperature: "Ambient",
     test_medium: "Water",
     remarks: "NO LEAKAGE & PRESSURE DROP OBSERVED IN TEST DURATION",
-  });
+    ok_qty: String(Math.min(4, activePieces.length) || 1),
+    leakage_qty: "0",
+  }));
+
+  function pickGaugeForPressure(pressureStr: string, currentGaugeId: string) {
+    const p = Number(pressureStr);
+    if (!Number.isFinite(p) || p <= 0) return currentGaugeId;
+    const preferredIdent = p > 100 ? "JAI/PRE/12" : "JAI/PRE/08";
+    const match = pressureGauges.find(
+      (g) => g.ident_no === preferredIdent && (g.status === "ACTIVE" || g.status === "DUE_SOON")
+    );
+    return match ? match.id : currentGaugeId;
+  }
+
+  function loadHydroForEdit(c: HydroCertificateRow) {
+    setEditingHydroId(c.id);
+    const pieceIds = (c.pieces ?? [])
+      .map((p) => p.piece?.id)
+      .filter((id): id is string => Boolean(id));
+    if (pieceIds.length > 0) setHydroPieceIds(pieceIds);
+    setHydroHeatCodes((prev) => {
+      const next = { ...prev };
+      for (const item of c.pieces ?? []) {
+        if (item.piece?.id) {
+          next[item.piece.id] = item.piece.heat_no ?? next[item.piece.id] ?? "";
+        }
+      }
+      return next;
+    });
+    setHydroForm({
+      certificate_no: c.certificate_no,
+      client_customer_id: c.client_customer_id,
+      test_date: c.test_date,
+      witness_date: c.witness_date ?? c.test_date,
+      test_plan_ref: c.test_plan_ref,
+      test_pressure_kgcm2: String(c.test_pressure_kgcm2),
+      holding_minutes: String(c.holding_minutes),
+      pressure_gauge_id: c.pressure_gauge_id,
+      challan_no: c.challan_no ?? "",
+      po_no: c.po_no ?? "",
+      temperature: c.temperature,
+      test_medium: c.test_medium,
+      remarks: c.remarks,
+      ok_qty: String(c.ok_qty ?? pieceIds.length),
+      leakage_qty: String(c.leakage_qty ?? 0),
+    });
+    setErr(null);
+    setOkMsg(null);
+  }
 
   const [lptPieceIds, setLptPieceIds] = useState<string[]>(() =>
     activePieces.slice(0, 3).map((p) => p.id)
   );
-  const [lptForm, setLptForm] = useState({
-    certificate_no: "JAI/LPT/2026-27/330",
+  const [lptForm, setLptForm] = useState(() => ({
+    certificate_no: nextDocNo(
+      lptCerts.map((c) => c.certificate_no),
+      "JAI/LPT/2026-27/330"
+    ),
     po_sequence_no: "26/12642/10,11,12",
     ksb_po_no: "",
     our_challan_no: "26/531",
@@ -122,7 +244,7 @@ export function QualityClient({
     penetrant_batch: "OX-17-42906",
     developer_batch: "OX-05-49037",
     ndt_level2_cert_ref: "SVTECPL/NDT/01115",
-  });
+  }));
 
   function toggleLptPiece(id: string) {
     setLptPieceIds((prev) =>
@@ -201,7 +323,8 @@ export function QualityClient({
         const isVisual = param.param_name.toLowerCase().includes("visual");
         const val = isVisual
           ? visualStatus[piece.id] ?? "OK"
-          : pdiObs[param.id]?.[piece.id] || "Gauge OK";
+          : pdiObs[param.id]?.[piece.id] ??
+            getDefaultObservationValue(param, "PDI", pdiForm.hydro_note);
         return {
           casting_piece_id: piece.id,
           param_id: param.id,
@@ -211,31 +334,49 @@ export function QualityClient({
       })
     );
 
+    const payload = {
+      report_no: pdiForm.report_no,
+      report_kind: "PDI" as const,
+      format_code:
+        pdiForm.format_code ||
+        first.po_line?.component?.pdi_format_code ||
+        "JAI/IR/019",
+      po_line_item_id: first.po_line_item_id,
+      component_id: pdiCompId,
+      customer_id: customerId,
+      inspection_date: pdiForm.inspection_date,
+      challan_no: pdiForm.challan_no || null,
+      total_qty: selectedPdiPieces.length,
+      hydro_note: pdiForm.hydro_note || null,
+      crack_remarks: pdiForm.crack_remarks || null,
+      overall_result: (anyCrack ? "HOLD" : "PASS") as "HOLD" | "PASS",
+      observations,
+    };
+
     startTransition(async () => {
-      const res = await createInspectionReportAction({
-        report_no: pdiForm.report_no,
-        report_kind: "PDI",
-        format_code:
-          pdiForm.format_code ||
-          first.po_line?.component?.pdi_format_code ||
-          "JAI/IR/019",
-        po_line_item_id: first.po_line_item_id,
-        component_id: pdiCompId,
-        customer_id: customerId,
-        inspection_date: pdiForm.inspection_date,
-        challan_no: pdiForm.challan_no || null,
-        total_qty: selectedPdiPieces.length,
-        hydro_note: pdiForm.hydro_note || null,
-        crack_remarks: pdiForm.crack_remarks || null,
-        overall_result: anyCrack ? "HOLD" : "PASS",
-        observations,
-      });
+      const res = editingPdiId
+        ? await updateInspectionReportAction(editingPdiId, payload)
+        : await createInspectionReportAction(payload);
 
       if (!res.ok) {
         setErr(res.error || "Failed to save PDI Report");
         return;
       }
-      setOkMsg(`Saved PDI Report ${pdiForm.report_no} (${selectedPdiPieces.length} pieces).`);
+      setOkMsg(
+        editingPdiId
+          ? `Updated PDI Report ${pdiForm.report_no} (${selectedPdiPieces.length} pieces).`
+          : `Saved PDI Report ${pdiForm.report_no} (${selectedPdiPieces.length} pieces).`
+      );
+      if (!editingPdiId) {
+        setPdiForm((prev) => ({
+          ...prev,
+          report_no: nextDocNo([prev.report_no], prev.report_no),
+          challan_no: prev.challan_no
+            ? nextDocNo([prev.challan_no], prev.challan_no)
+            : "",
+        }));
+      }
+      setEditingPdiId(null);
       router.refresh();
     });
   }
@@ -251,25 +392,51 @@ export function QualityClient({
     setOkMsg(null);
     const first = chosen[0];
     const clientId =
-      first.po_line?.purchase_order?.end_oem_id ??
-      first.po_line?.purchase_order?.customer_id ??
-      customers[0]?.id ??
+      hydroForm.client_customer_id ||
+      first.po_line?.purchase_order?.end_oem_id ||
+      first.po_line?.purchase_order?.customer_id ||
+      customers[0]?.id ||
       "";
 
+    const piece_heat_codes: Record<string, string> = {};
+    for (const p of chosen) {
+      const hc = (hydroHeatCodes[p.id] ?? p.heat_no ?? "").trim();
+      if (hc) piece_heat_codes[p.id] = hc;
+    }
+
+    const payload = {
+      ...hydroForm,
+      client_customer_id: clientId,
+      po_no: hydroForm.po_no || first.po_line?.purchase_order?.ksb_po_no || null,
+      po_qty: chosen.length,
+      ok_qty: Number(hydroForm.ok_qty || chosen.length),
+      leakage_qty: Number(hydroForm.leakage_qty || 0),
+      piece_ids: chosen.map((p) => p.id),
+      piece_heat_codes,
+    };
+
     startTransition(async () => {
-      const res = await createHydroCertificateAction({
-        ...hydroForm,
-        client_customer_id: clientId,
-        po_no: hydroForm.po_no || first.po_line?.purchase_order?.ksb_po_no || null,
-        po_qty: chosen.length,
-        piece_ids: chosen.map((p) => p.id),
-      });
+      const res = editingHydroId
+        ? await updateHydroCertificateAction(editingHydroId, payload)
+        : await createHydroCertificateAction(payload);
 
       if (!res.ok) {
         setErr(res.error || "Failed to save Hydro Certificate");
         return;
       }
-      setOkMsg(`Saved Hydro Test Certificate ${hydroForm.certificate_no}.`);
+      setOkMsg(
+        editingHydroId
+          ? `Updated Hydro Test Certificate ${hydroForm.certificate_no}.`
+          : `Saved Hydro Test Certificate ${hydroForm.certificate_no}.`
+      );
+      if (!editingHydroId) {
+        setHydroForm((prev) => ({
+          ...prev,
+          certificate_no: nextDocNo([prev.certificate_no], prev.certificate_no),
+          challan_no: prev.challan_no ? nextDocNo([prev.challan_no], prev.challan_no) : "",
+        }));
+      }
+      setEditingHydroId(null);
       router.refresh();
     });
   }
@@ -496,7 +663,10 @@ export function QualityClient({
                                   </select>
                                 ) : (
                                   <input
-                                    value={pdiObs[param.id]?.[piece.id] ?? ""}
+                                    value={
+                                      pdiObs[param.id]?.[piece.id] ??
+                                      getDefaultObservationValue(param, "PDI", pdiForm.hydro_note)
+                                    }
                                     onChange={(e) =>
                                       setPdiObs((prev) => ({
                                         ...prev,
@@ -506,7 +676,7 @@ export function QualityClient({
                                         },
                                       }))
                                     }
-                                    placeholder="Gauge OK / val"
+                                    placeholder="OK / value"
                                     className="w-full rounded border border-slate-300 px-2 py-1 text-center"
                                   />
                                 )}
@@ -532,13 +702,29 @@ export function QualityClient({
                 />
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
+                {editingPdiId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingPdiId(null);
+                      setPdiObs({});
+                    }}
+                    className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
                 <button
                   type="submit"
                   disabled={isPending}
                   className="rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
-                  {isPending ? "Saving..." : "Save Customer PDI Report"}
+                  {isPending
+                    ? "Saving..."
+                    : editingPdiId
+                      ? "Update Customer PDI Report"
+                      : "Save Customer PDI Report"}
                 </button>
               </div>
             </form>
@@ -559,15 +745,24 @@ export function QualityClient({
                   <div>
                     <span className="font-mono font-bold text-slate-900">{r.report_no}</span> ·{" "}
                     Challan {r.challan_no ?? "—"} · {r.component?.name} (
-                    {r.component?.size_label}) · {r.overall_result}
+                    {r.component?.size_label}) · {r.status}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setPrintPdi(r)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <Printer className="h-3.5 w-3.5" /> Print Customer PDI
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => loadPdiForEdit(r)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintPdi(r)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Printer className="h-3.5 w-3.5" /> Print Customer PDI
+                    </button>
+                  </div>
                 </div>
               ))}
               {pdiReports.length === 0 && (
@@ -584,9 +779,23 @@ export function QualityClient({
             onSubmit={handleSaveHydro}
             className="rounded-lg border border-slate-200 bg-white p-5 space-y-4"
           >
-            <h2 className="text-sm font-bold text-slate-900">
-              Generate Hydro Test Certificate (JAI/HT/001)
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+              <h2 className="text-sm font-bold text-slate-900">
+                {editingHydroId
+                  ? `Edit Hydro Test Certificate (${hydroForm.certificate_no})`
+                  : "Generate Hydro Test Certificate (JAI/HT/001)"}
+              </h2>
+              {editingHydroId && (
+                <button
+                  type="button"
+                  onClick={() => setEditingHydroId(null)}
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel Edit
+                </button>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Certificate No. *</label>
@@ -598,6 +807,23 @@ export function QualityClient({
                   }
                   className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
                 />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Client *</label>
+                <select
+                  required
+                  value={hydroForm.client_customer_id}
+                  onChange={(e) =>
+                    setHydroForm((p) => ({ ...p, client_customer_id: e.target.value }))
+                  }
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  {customers.map((cust) => (
+                    <option key={cust.id} value={cust.id}>
+                      {cust.company_name}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Our Challan No.</label>
@@ -615,6 +841,7 @@ export function QualityClient({
                   className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
                 />
               </div>
+
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Date of Test *</label>
                 <input
@@ -626,32 +853,77 @@ export function QualityClient({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Test Pressure (KG/CM²)
-                </label>
+                <label className="block font-medium text-slate-700 mb-1">Witness Date</label>
                 <input
-                  required
-                  type="number"
-                  step="0.1"
-                  value={hydroForm.test_pressure_kgcm2}
-                  onChange={(e) =>
-                    setHydroForm((p) => ({ ...p, test_pressure_kgcm2: e.target.value }))
-                  }
+                  type="date"
+                  value={hydroForm.witness_date}
+                  onChange={(e) => setHydroForm((p) => ({ ...p, witness_date: e.target.value }))}
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Duration (Min)</label>
-                <input
-                  required
-                  type="number"
+                <label className="block font-medium text-slate-700 mb-1">
+                  Test Pressure (KG/CM²) *
+                </label>
+                <select
+                  value={
+                    HYDRO_PRESSURE_PRESETS.includes(hydroForm.test_pressure_kgcm2)
+                      ? hydroForm.test_pressure_kgcm2
+                      : "__custom__"
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "__custom__") return;
+                    setHydroForm((p) => ({
+                      ...p,
+                      test_pressure_kgcm2: val,
+                      pressure_gauge_id: pickGaugeForPressure(val, p.pressure_gauge_id),
+                    }));
+                  }}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  {HYDRO_PRESSURE_PRESETS.map((pr) => (
+                    <option key={pr} value={pr}>
+                      {pr} KG/CM²
+                    </option>
+                  ))}
+                  <option value="__custom__">Custom Pressure...</option>
+                </select>
+                {!HYDRO_PRESSURE_PRESETS.includes(hydroForm.test_pressure_kgcm2) && (
+                  <input
+                    required
+                    type="number"
+                    step="0.1"
+                    value={hydroForm.test_pressure_kgcm2}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setHydroForm((p) => ({
+                        ...p,
+                        test_pressure_kgcm2: val,
+                        pressure_gauge_id: pickGaugeForPressure(val, p.pressure_gauge_id),
+                      }));
+                    }}
+                    placeholder="Enter KG/CM²"
+                    className="mt-1.5 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Duration *</label>
+                <select
                   value={hydroForm.holding_minutes}
                   onChange={(e) =>
                     setHydroForm((p) => ({ ...p, holding_minutes: e.target.value }))
                   }
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
+                >
+                  <option value="15">15 Minutes</option>
+                  <option value="30">30 Minutes</option>
+                  <option value="45">45 Minutes</option>
+                  <option value="60">60 Minutes</option>
+                </select>
               </div>
+
               <div className="sm:col-span-2">
                 <label className="block font-medium text-slate-700 mb-1">
                   Pressure Gauge (Calibration Gate) *
@@ -664,12 +936,132 @@ export function QualityClient({
                   }
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
                 >
-                  {(pressureGauges.length > 0 ? pressureGauges : instruments).map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.ident_no} ({g.measuring_range}) — {g.status} (Due {g.cal_due_date})
+                  {(pressureGauges.length > 0 ? pressureGauges : instruments).map((g) => {
+                    const usable = g.status === "ACTIVE" || g.status === "DUE_SOON";
+                    return (
+                      <option key={g.id} value={g.id} disabled={!usable}>
+                        {g.ident_no} · {g.measuring_range} — {g.status} · Due {g.cal_due_date}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Hydrostatic Test Plan *
+                </label>
+                <select
+                  value={
+                    HYDRO_PLAN_PRESETS.includes(hydroForm.test_plan_ref)
+                      ? hydroForm.test_plan_ref
+                      : "__custom__"
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== "__custom__") {
+                      setHydroForm((p) => ({ ...p, test_plan_ref: e.target.value }));
+                    }
+                  }}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  {HYDRO_PLAN_PRESETS.map((pl) => (
+                    <option key={pl} value={pl}>
+                      {pl}
                     </option>
                   ))}
+                  <option value="__custom__">Custom Plan...</option>
                 </select>
+                {!HYDRO_PLAN_PRESETS.includes(hydroForm.test_plan_ref) && (
+                  <input
+                    required
+                    value={hydroForm.test_plan_ref}
+                    onChange={(e) =>
+                      setHydroForm((p) => ({ ...p, test_plan_ref: e.target.value }))
+                    }
+                    className="mt-1.5 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                  />
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Temperature</label>
+                  <select
+                    value={hydroForm.temperature}
+                    onChange={(e) =>
+                      setHydroForm((p) => ({ ...p, temperature: e.target.value }))
+                    }
+                    className="w-full rounded border border-slate-300 px-2 py-2"
+                  >
+                    <option value="Ambient">Ambient</option>
+                    <option value="Room Temp">Room Temp</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Test Medium</label>
+                  <select
+                    value={hydroForm.test_medium}
+                    onChange={(e) =>
+                      setHydroForm((p) => ({ ...p, test_medium: e.target.value }))
+                    }
+                    className="w-full rounded border border-slate-300 px-2 py-2"
+                  >
+                    <option value="Water">Water</option>
+                    <option value="DM Water">DM Water</option>
+                    <option value="Oil">Oil</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Hydro Test OK Qty</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={hydroForm.ok_qty}
+                  onChange={(e) => setHydroForm((p) => ({ ...p, ok_qty: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Leakage Qty</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={hydroForm.leakage_qty}
+                  onChange={(e) =>
+                    setHydroForm((p) => ({ ...p, leakage_qty: e.target.value }))
+                  }
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">Remarks</label>
+                <select
+                  value={
+                    HYDRO_REMARK_PRESETS.includes(hydroForm.remarks)
+                      ? hydroForm.remarks
+                      : "__custom__"
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== "__custom__") {
+                      setHydroForm((p) => ({ ...p, remarks: e.target.value }));
+                    }
+                  }}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  {HYDRO_REMARK_PRESETS.map((rm) => (
+                    <option key={rm} value={rm}>
+                      {rm}
+                    </option>
+                  ))}
+                  <option value="__custom__">Custom Remark...</option>
+                </select>
+                {!HYDRO_REMARK_PRESETS.includes(hydroForm.remarks) && (
+                  <input
+                    value={hydroForm.remarks}
+                    onChange={(e) => setHydroForm((p) => ({ ...p, remarks: e.target.value }))}
+                    className="mt-1.5 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                  />
+                )}
               </div>
             </div>
 
@@ -689,12 +1081,93 @@ export function QualityClient({
                           : "bg-white text-slate-700 border-slate-300"
                       }`}
                     >
-                      Sr.No.{p.jai_serial_no} ({p.heat_no})
+                      Sr.No.{p.jai_serial_no} ({hydroHeatCodes[p.id] ?? p.heat_no})
                     </button>
                   );
                 })}
               </div>
             </div>
+
+            {hydroPieceIds.length > 0 && (
+              <div className="overflow-x-auto rounded border border-slate-200">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-700">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">Description</th>
+                      <th className="px-3 py-2 text-left font-semibold">Sr. No.</th>
+                      <th className="px-3 py-2 text-left font-semibold">HEAT CODE *</th>
+                      <th className="px-3 py-2 text-center font-semibold">Qty</th>
+                      <th className="px-3 py-2 text-center font-semibold">
+                        Test Pressure (KG/CM²)
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {activePieces
+                      .filter((p) => hydroPieceIds.includes(p.id))
+                      .map((p, idx, arr) => (
+                        <tr key={p.id}>
+                          {idx === 0 && (
+                            <td
+                              rowSpan={arr.length}
+                              className="px-3 py-2 align-top text-slate-700 border-r border-slate-200"
+                            >
+                              <div className="font-semibold text-slate-900">
+                                {p.po_line?.component?.name} {p.po_line?.component?.size_label}
+                              </div>
+                              <div className="text-[11px] text-slate-600">
+                                {p.po_line?.component?.base_drawing_no}{" "}
+                                {p.po_line?.component?.drawing_rev}
+                              </div>
+                              <div className="text-[11px] text-slate-600">
+                                Material: {p.po_line?.variant?.material_grade ?? "FG260"}
+                              </div>
+                              {p.po_line?.variant?.in_code && (
+                                <div className="text-[11px] text-slate-600">
+                                  ITEM CODE : {p.po_line.variant.in_code}
+                                </div>
+                              )}
+                            </td>
+                          )}
+                          <td className="px-3 py-1.5 font-mono text-slate-800">
+                            JAI/{p.jai_serial_no}
+                          </td>
+                          <td className="px-3 py-1.5">
+                            <input
+                              required
+                              value={hydroHeatCodes[p.id] ?? p.heat_no ?? ""}
+                              onChange={(e) =>
+                                setHydroHeatCodes((prev) => ({
+                                  ...prev,
+                                  [p.id]: e.target.value,
+                                }))
+                              }
+                              className="w-28 rounded border border-slate-300 px-2 py-1 font-mono text-xs"
+                              placeholder="e.g. 12K26"
+                            />
+                          </td>
+                          {idx === 0 && (
+                            <>
+                              <td
+                                rowSpan={arr.length}
+                                className="px-3 py-2 text-center font-semibold border-l border-slate-200"
+                              >
+                                {arr.length}
+                              </td>
+                              <td
+                                rowSpan={arr.length}
+                                className="px-3 py-2 text-center font-semibold border-l border-slate-200"
+                              >
+                                {hydroForm.test_pressure_kgcm2}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             <div className="flex justify-end">
               <button
@@ -702,7 +1175,11 @@ export function QualityClient({
                 disabled={isPending}
                 className="rounded-md bg-teal-600 px-4 py-2 text-xs font-medium text-white hover:bg-teal-700 disabled:opacity-50"
               >
-                {isPending ? "Saving..." : "Issue Hydro Test Certificate"}
+                {isPending
+                  ? "Saving..."
+                  : editingHydroId
+                    ? "Update Hydro Test Certificate"
+                    : "Issue Hydro Test Certificate"}
               </button>
             </div>
           </form>
@@ -721,15 +1198,24 @@ export function QualityClient({
                   <div>
                     <span className="font-mono font-bold text-slate-900">{c.certificate_no}</span>{" "}
                     · Ch. {c.challan_no ?? "—"} · PO {c.po_no ?? "—"} · {c.test_pressure_kgcm2}{" "}
-                    KG/CM² · Gauge {c.gauge?.ident_no}
+                    KG/CM² · Gauge {c.gauge?.ident_no} · {c.overall_result}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setPrintHydro(c)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <Printer className="h-3.5 w-3.5" /> Print JAI/HT/001
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => loadHydroForEdit(c)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintHydro(c)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Printer className="h-3.5 w-3.5" /> Print JAI/HT/001
+                    </button>
+                  </div>
                 </div>
               ))}
               {hydroCerts.length === 0 && (
@@ -925,7 +1411,7 @@ export function QualityClient({
                   <td className="py-2.5 px-3">
                     <span
                       className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold border ${
-                        inst.status === "CALIBRATED"
+                        inst.status === "ACTIVE" || inst.status === "DUE_SOON"
                           ? "bg-emerald-50 text-emerald-800 border-emerald-200"
                           : "bg-rose-50 text-rose-800 border-rose-200"
                       }`}
@@ -990,7 +1476,7 @@ export function QualityClient({
                 </div>
                 <div className="text-right space-y-0.5">
                   <div>Challan no.- {printPdi.challan_no ?? "—"}</div>
-                  <div>Date:- {printPdi.inspection_date}</div>
+                  <div>Date:- {printPdi.report_date}</div>
                 </div>
               </div>
 
@@ -1024,7 +1510,7 @@ export function QualityClient({
                         );
                         return (
                           <td key={pid} className="border border-slate-400 px-2 py-0.5 text-center">
-                            {match?.observed_text ?? match?.observed_numeric ?? "Gauge OK"}
+                            {match?.observed_text ?? match?.observed_numeric ?? "OK"}
                           </td>
                         );
                       })}
@@ -1118,6 +1604,11 @@ export function QualityClient({
                       Material:{" "}
                       {printHydro.pieces?.[0]?.piece?.po_line?.variant?.material_grade ?? "FG260"}
                     </div>
+                    {printHydro.pieces?.[0]?.piece?.po_line?.variant?.in_code && (
+                      <div>
+                        ITEM CODE : {printHydro.pieces[0].piece.po_line.variant.in_code}
+                      </div>
+                    )}
                     <div>
                       SR. NO.:{" "}
                       {(printHydro.pieces ?? [])
@@ -1175,7 +1666,10 @@ export function QualityClient({
             <div className="text-[11px] font-semibold">Remarks : {printHydro.remarks}</div>
             <div className="grid grid-cols-2 border border-slate-400 p-2 text-[11px] font-semibold">
               <div>Hydro Test OK Qty. : {printHydro.ok_qty ?? printHydro.pieces?.length} NOS.</div>
-              <div>Leakage in Hydro Test Qty. - NIL</div>
+              <div>
+                Leakage in Hydro Test Qty. -{" "}
+                {printHydro.leakage_qty > 0 ? `${printHydro.leakage_qty} NOS.` : "NIL"}
+              </div>
             </div>
             <div className="flex justify-between items-end pt-2 text-[11px]">
               <div>

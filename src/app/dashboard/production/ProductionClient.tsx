@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   createInspectionReportAction,
+  updateInspectionReportAction,
   updatePieceStatusAction,
 } from "@/lib/actions/operations";
 import type {
@@ -14,7 +15,8 @@ import type {
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
-import { Cog, FileText, Printer } from "lucide-react";
+import { getDefaultObservationValue, nextDocNo } from "@/lib/utils/inspection-defaults";
+import { Cog, Edit3, FileText, Printer } from "lucide-react";
 
 const PIECE_STATUSES = [
   "RECEIVED",
@@ -68,8 +70,11 @@ export function ProductionClient({
   const selectedCompId = selectedPiece?.po_line?.component?.id ?? "";
   const compParams = paramsByComponent[selectedCompId] ?? [];
 
-  const [reportNo, setReportNo] = useState(
-    track === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028"
+  const [reportNo, setReportNo] = useState(() =>
+    nextDocNo(
+      inpirReports.map((r) => r.report_no),
+      track === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028"
+    )
   );
   const [opStartDate, setOpStartDate] = useState(
     new Date().toISOString().slice(0, 10)
@@ -79,6 +84,27 @@ export function ProductionClient({
   const [obsMap, setObsMap] = useState<
     Record<string, { obs: string; machine: string; operator: string }>
   >({});
+  const [editingReportId, setEditingReportId] = useState<string | null>(null);
+
+  function loadReportForEdit(r: InspectionReportRow) {
+    setEditingReportId(r.id);
+    setReportNo(r.report_no);
+    setOpStartDate(r.operation_start_date ?? r.report_date);
+    setTotalQty(String(r.total_qty ?? 1));
+    const firstPieceId = r.observations?.[0]?.casting_piece_id;
+    if (firstPieceId) setSelectedPieceId(firstPieceId);
+    const nextMap: Record<string, { obs: string; machine: string; operator: string }> = {};
+    for (const o of r.observations ?? []) {
+      nextMap[o.param_id] = {
+        obs: o.observed_text ?? (o.observed_numeric != null ? String(o.observed_numeric) : ""),
+        machine: o.machine_no ?? "",
+        operator: o.operator_name ?? "",
+      };
+    }
+    setObsMap(nextMap);
+    setErr(null);
+    setOkMsg(null);
+  }
 
   function handleSaveInpir(e: React.FormEvent) {
     e.preventDefault();
@@ -95,33 +121,46 @@ export function ProductionClient({
       customers[0]?.id ??
       "";
 
+    const payload = {
+      report_no: reportNo,
+      report_kind: "INPIR" as const,
+      format_code: selectedPiece.po_line?.component?.inpir_format_code || "JAI/INPIR/028",
+      po_line_item_id: selectedPiece.po_line_item_id,
+      component_id: selectedCompId,
+      customer_id: customerId,
+      inspection_date: opStartDate,
+      operation_start_date: opStartDate,
+      total_qty: Number(totalQty) || 1,
+      overall_result: "PASS" as const,
+      observations: compParams.map((cp) => ({
+        casting_piece_id: selectedPiece.id,
+        param_id: cp.id,
+        observed_text:
+          obsMap[cp.id]?.obs ?? getDefaultObservationValue(cp, "INPIR"),
+        is_pass: true,
+        machine_no: obsMap[cp.id]?.machine || null,
+        operator_name: obsMap[cp.id]?.operator || null,
+      })),
+    };
+
     startTransition(async () => {
-      const res = await createInspectionReportAction({
-        report_no: reportNo,
-        report_kind: "INPIR",
-        format_code: selectedPiece.po_line?.component?.inpir_format_code || "JAI/INPIR/028",
-        po_line_item_id: selectedPiece.po_line_item_id,
-        component_id: selectedCompId,
-        customer_id: customerId,
-        inspection_date: opStartDate,
-        operation_start_date: opStartDate,
-        total_qty: Number(totalQty) || 1,
-        overall_result: "PASS",
-        observations: compParams.map((cp) => ({
-          casting_piece_id: selectedPiece.id,
-          param_id: cp.id,
-          observed_text: obsMap[cp.id]?.obs || "OK",
-          is_pass: true,
-          machine_no: obsMap[cp.id]?.machine || null,
-          operator_name: obsMap[cp.id]?.operator || null,
-        })),
-      });
+      const res = editingReportId
+        ? await updateInspectionReportAction(editingReportId, payload)
+        : await createInspectionReportAction(payload);
 
       if (!res.ok) {
         setErr(res.error || "Failed to save 1st Piece Inspection Report");
         return;
       }
-      setOkMsg(`Saved 1st Piece Inspection Report ${reportNo}.`);
+      setOkMsg(
+        editingReportId
+          ? `Updated 1st Piece Inspection Report ${reportNo}.`
+          : `Saved 1st Piece Inspection Report ${reportNo}.`
+      );
+      if (!editingReportId) {
+        setReportNo((prev) => nextDocNo([prev], prev));
+      }
+      setEditingReportId(null);
       router.refresh();
     });
   }
@@ -309,7 +348,7 @@ export function ProductionClient({
                         </td>
                         <td className="py-1.5 px-2.5">
                           <input
-                            value={obsMap[cp.id]?.obs ?? ""}
+                            value={obsMap[cp.id]?.obs ?? getDefaultObservationValue(cp, "INPIR")}
                             onChange={(e) =>
                               setObsMap((prev) => ({
                                 ...prev,
@@ -331,7 +370,9 @@ export function ProductionClient({
                               setObsMap((prev) => ({
                                 ...prev,
                                 [cp.id]: {
-                                  obs: prev[cp.id]?.obs ?? "",
+                                  obs:
+                                    prev[cp.id]?.obs ??
+                                    getDefaultObservationValue(cp, "INPIR"),
                                   machine: e.target.value,
                                   operator: prev[cp.id]?.operator ?? "",
                                 },
@@ -348,7 +389,9 @@ export function ProductionClient({
                               setObsMap((prev) => ({
                                 ...prev,
                                 [cp.id]: {
-                                  obs: prev[cp.id]?.obs ?? "",
+                                  obs:
+                                    prev[cp.id]?.obs ??
+                                    getDefaultObservationValue(cp, "INPIR"),
                                   machine: prev[cp.id]?.machine ?? "",
                                   operator: e.target.value,
                                 },
@@ -364,13 +407,29 @@ export function ProductionClient({
                 </table>
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
+                {editingReportId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingReportId(null);
+                      setObsMap({});
+                    }}
+                    className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
                 <button
                   type="submit"
                   disabled={isPending}
                   className="rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
-                  {isPending ? "Saving..." : "Save 1st Piece Inspection Report"}
+                  {isPending
+                    ? "Saving..."
+                    : editingReportId
+                      ? "Update 1st Piece Inspection Report"
+                      : "Save 1st Piece Inspection Report"}
                 </button>
               </div>
             </form>
@@ -395,15 +454,24 @@ export function ProductionClient({
                       <span className="font-mono font-bold text-slate-900">{r.report_no}</span>{" "}
                       · {r.component?.name} ({r.component?.size_label}) ·{" "}
                       {r.customer?.company_name} · Qty: {r.total_qty ?? "—"} · Date:{" "}
-                      {r.operation_start_date ?? r.inspection_date}
+                      {r.operation_start_date ?? r.report_date}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setPrintReport(r)}
-                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      <Printer className="h-3.5 w-3.5" /> Print JAI/INPIR/028
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => loadReportForEdit(r)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrintReport(r)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Printer className="h-3.5 w-3.5" /> Print JAI/INPIR/028
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -492,7 +560,7 @@ export function ProductionClient({
                 <div>Total Qty.: {printReport.total_qty ?? "—"} NOS</div>
                 <div>
                   Operation Start Date:{" "}
-                  {printReport.operation_start_date ?? printReport.inspection_date}
+                  {printReport.operation_start_date ?? printReport.report_date}
                 </div>
               </div>
               <div className="text-right font-mono space-y-1">

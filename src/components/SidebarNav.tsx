@@ -31,10 +31,10 @@ const NAV_GROUPS = [
       { href: "/dashboard/dispatch", label: "Delivery Challans", icon: Truck },
     ],
   },
-  {
-    label: "System",
-    items: [{ href: "/dashboard/settings/supabase", label: "Supabase & Schema", icon: Database }],
-  },
+  // {
+  //   label: "System",
+  //   items: [{ href: "/dashboard/settings/supabase", label: "Supabase & Schema", icon: Database }],
+  // },
 ];
 
 export function SidebarNav() {
@@ -58,11 +58,10 @@ export function SidebarNav() {
                 <li key={item.href}>
                   <Link
                     href={item.href}
-                    className={`flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
-                      active
+                    className={`flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${active
                         ? "bg-blue-600 text-white"
                         : "text-slate-300 hover:bg-slate-800 hover:text-white"
-                    }`}
+                      }`}
                   >
                     <Icon className="h-4 w-4 shrink-0" />
                     <span>{item.label}</span>
