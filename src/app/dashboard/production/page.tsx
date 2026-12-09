@@ -4,16 +4,18 @@ import {
   getOperationalSummary,
   listComponentParamsByIds,
   listInspectionReports,
+  listPurchaseOrderOptions,
 } from "@/lib/dal/operations";
 import { listCustomers } from "@/lib/dal/customers";
 import { ProductionClient } from "./ProductionClient";
 
 async function ProductionContent() {
   await connection();
-  const [ops, reports, custRes] = await Promise.all([
+  const [ops, reports, custRes, poOptions] = await Promise.all([
     getOperationalSummary(),
     listInspectionReports(),
     listCustomers(),
+    listPurchaseOrderOptions(),
   ]);
 
   const compIds = ops.pieces
@@ -27,6 +29,7 @@ async function ProductionContent() {
       inpirReports={reports.filter((r) => r.report_kind === "INPIR")}
       customers={custRes.customers}
       paramsByComponent={paramsByComponent}
+      poOptions={poOptions}
       source={ops.source}
     />
   );

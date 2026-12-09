@@ -6,7 +6,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { updateStaffRoleAction } from "@/lib/actions/staff";
 import type { AppRole } from "@/types/erp";
 import type { StaffProfileRow } from "@/lib/dal/auth";
-import { Check, KeyRound, LogOut, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { Check, HomeIcon, KeyRound, LogOut, ShieldCheck, UserPlus, Users } from "lucide-react";
 
 const SIGNUP_ROLES: { value: Exclude<AppRole, "ADMIN">; label: string; summary: string }[] = [
   {
@@ -145,6 +145,11 @@ export function LoginClient({
     router.refresh();
   }
 
+  async function handleDashboardRoute() {
+    router.push("/dashboard");
+    router.refresh();
+  }
+
   function handleSaveStaffRole(userId: string) {
     const draft = roleDrafts[userId];
     if (!draft) return;
@@ -183,6 +188,13 @@ export function LoginClient({
             </div>
           </div>
           <button
+            onClick={handleDashboardRoute}
+            className="inline-flex items-center gap-2 mr-4 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <HomeIcon className="h-4 w-4" />
+            Dashbaord
+          </button>
+          <button
             onClick={handleSignOut}
             className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
           >
@@ -207,11 +219,10 @@ export function LoginClient({
 
             {adminBanner && (
               <div
-                className={`rounded-md border px-3 py-2 text-xs ${
-                  adminBanner.ok
-                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                    : "bg-rose-50 border-rose-200 text-rose-800"
-                }`}
+                className={`rounded-md border px-3 py-2 text-xs ${adminBanner.ok
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                  : "bg-rose-50 border-rose-200 text-rose-800"
+                  }`}
               >
                 {adminBanner.text}
               </div>
@@ -321,22 +332,20 @@ export function LoginClient({
           <button
             type="button"
             onClick={() => setMode("signin")}
-            className={`pb-2.5 px-3 text-sm font-medium border-b-2 ${
-              mode === "signin"
-                ? "border-blue-600 text-blue-700"
-                : "border-transparent text-slate-500 hover:text-slate-800"
-            }`}
+            className={`pb-2.5 px-3 text-sm font-medium border-b-2 ${mode === "signin"
+              ? "border-blue-600 text-blue-700"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
           >
             Sign In
           </button>
           <button
             type="button"
             onClick={() => setMode("signup")}
-            className={`pb-2.5 px-3 text-sm font-medium border-b-2 ${
-              mode === "signup"
-                ? "border-blue-600 text-blue-700"
-                : "border-transparent text-slate-500 hover:text-slate-800"
-            }`}
+            className={`pb-2.5 px-3 text-sm font-medium border-b-2 ${mode === "signup"
+              ? "border-blue-600 text-blue-700"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
           >
             Register Staff
           </button>
@@ -434,8 +443,8 @@ export function LoginClient({
             {loading
               ? "Processing…"
               : mode === "signin"
-              ? "Sign In to ERP"
-              : "Create Staff Account"}
+                ? "Sign In to ERP"
+                : "Create Staff Account"}
           </button>
         </form>
       </div>

@@ -9,12 +9,14 @@ import {
 import type {
   CastingPieceRow,
   DeliveryChallanRow,
+  PoOption,
   TaxInvoiceRow,
 } from "@/lib/dal/operations";
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { CompanyStamp } from "@/components/CompanyStamp";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
+import { nextDocNo } from "@/lib/utils/inspection-defaults";
 import { FileText, Printer, Receipt, Truck } from "lucide-react";
 
 export function DispatchClient({
@@ -22,40 +24,55 @@ export function DispatchClient({
   challans,
   invoices,
   customers,
+  poOptions,
   source,
 }: {
   pieces: CastingPieceRow[];
   challans: DeliveryChallanRow[];
   invoices: TaxInvoiceRow[];
   customers: Customer[];
+  poOptions: PoOption[];
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
+  const initialTab = searchParams.get("tab");
   const [track, setTrack] = useState<CustomerTrack>(
     initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
   );
+  const [selectedPoId, setSelectedPoId] = useState<string>(searchParams.get("po") ?? "");
+  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(searchParams.get("poLine") ?? "");
+  const [challanFilter, setChallanFilter] = useState<string>(searchParams.get("challan") ?? "");
   const [isPending, startTransition] = useTransition();
-  const [tab, setTab] = useState<"challans" | "invoices">("challans");
+  const [tab, setTab] = useState<"challans" | "invoices">(
+    initialTab === "invoice" || initialTab === "invoices" ? "invoices" : "challans"
+  );
   const [printChallan, setPrintChallan] = useState<DeliveryChallanRow | null>(null);
   const [printInvoice, setPrintInvoice] = useState<TaxInvoiceRow | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
+
+  const activePo = poOptions.find((po) => po.id === selectedPoId);
 
   const dispatchablePieces = pieces.filter((p) => {
     const active =
       p.current_status !== "DISPATCHED_BILLABLE" &&
       p.current_status !== "RETURNED_NON_BILLABLE";
     if (!active) return false;
-    if (track === "KSB") return p.po_line?.purchase_order?.flow_type === "DIRECT";
-    if (track === "JSONS") return p.po_line?.purchase_order?.flow_type === "FOUNDRY_MEDIATED";
+    if (track === "KSB" && p.po_line?.purchase_order?.flow_type !== "DIRECT") return false;
+    if (track === "JSONS" && p.po_line?.purchase_order?.flow_type !== "FOUNDRY_MEDIATED") return false;
+    if (selectedPoId && p.po_line?.purchase_order?.id !== selectedPoId) return false;
+    if (selectedPoLineId && p.po_line_item_id !== selectedPoLineId) return false;
     return true;
   });
 
   const [selectedPieceIds, setSelectedPieceIds] = useState<string[]>([]);
-  const [chForm, setChForm] = useState({
-    challan_no: "26/645",
+  const [chForm, setChForm] = useState(() => ({
+    challan_no: nextDocNo(
+      challans.map((c) => c.challan_no),
+      "26/645"
+    ),
     challan_kind: "JOB_WORK_REGULAR" as "JOB_WORK_REGULAR" | "NON_BILLABLE_RETURN",
     challan_date: new Date().toISOString().slice(0, 10),
     consignee_id: customers[1]?.id ?? customers[0]?.id ?? "",
@@ -69,11 +86,33 @@ export function DispatchClient({
     crack_qty: 0,
     raw_code_ref: "",
     remarks: "",
-  });
+  }));
 
-  const billableChallans = challans.filter((c) => c.challan_kind === "JOB_WORK_REGULAR");
-  const [invForm, setInvForm] = useState({
-    invoice_no: "26-27/645",
+  const filteredChallans = challans.filter((c) => {
+    if (activePo && c.po_no && c.po_no !== activePo.ksb_po_no) return false;
+    if (challanFilter && !c.challan_no.toLowerCase().includes(challanFilter.toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
+  const filteredInvoices = invoices.filter((inv) => {
+    if (
+      activePo &&
+      inv.po_no !== activePo.ksb_po_no &&
+      inv.ksb_po_no !== activePo.ksb_po_no
+    ) {
+      return false;
+    }
+    return true;
+  });
+  const billableChallans = filteredChallans.filter(
+    (c) => c.challan_kind === "JOB_WORK_REGULAR"
+  );
+  const [invForm, setInvForm] = useState(() => ({
+    invoice_no: nextDocNo(
+      invoices.map((i) => i.invoice_no),
+      "26-27/645"
+    ),
     invoice_date: new Date().toISOString().slice(0, 10),
     challan_id: billableChallans[0]?.id ?? "",
     customer_id: billableChallans[0]?.consignee_id ?? customers[1]?.id ?? customers[0]?.id ?? "",
@@ -89,7 +128,7 @@ export function DispatchClient({
     sgst_rate: 9,
     cgst_rate: 9,
     igst_rate: 0,
-  });
+  }));
 
   function togglePiece(id: string) {
     const next = selectedPieceIds.includes(id)
@@ -164,6 +203,10 @@ export function DispatchClient({
         return;
       }
       setOkMsg(`Delivery Challan ${chForm.challan_no} created.`);
+      setChForm((prev) => ({
+        ...prev,
+        challan_no: nextDocNo([prev.challan_no], prev.challan_no),
+      }));
       setSelectedPieceIds([]);
       router.refresh();
     });
@@ -180,6 +223,10 @@ export function DispatchClient({
         return;
       }
       setOkMsg(`Tax Invoice ${invForm.invoice_no} generated.`);
+      setInvForm((prev) => ({
+        ...prev,
+        invoice_no: nextDocNo([prev.invoice_no], prev.invoice_no),
+      }));
       router.refresh();
     });
   }
@@ -199,6 +246,19 @@ export function DispatchClient({
         track={track}
         onTrackChange={setTrack}
         activeStep={tab === "invoices" ? 6 : 5}
+        poOptions={poOptions}
+        selectedPoId={selectedPoId}
+        onPoChange={(poId) => {
+          setSelectedPoId(poId);
+          setSelectedPieceIds([]);
+        }}
+        selectedPoLineId={selectedPoLineId}
+        onPoLineChange={(lineId) => {
+          setSelectedPoLineId(lineId);
+          setSelectedPieceIds([]);
+        }}
+        challanFilter={challanFilter}
+        onChallanFilterChange={setChallanFilter}
       />
 
       <div className="flex flex-wrap gap-2">
@@ -268,7 +328,10 @@ export function DispatchClient({
                     setChForm((p) => ({
                       ...p,
                       challan_kind: kind,
-                      challan_no: kind === "NON_BILLABLE_RETURN" ? "NB-26/35" : "26/645",
+                      challan_no: nextDocNo(
+                        challans.map((c) => c.challan_no),
+                        kind === "NON_BILLABLE_RETURN" ? "NB-26/35" : "26/645"
+                      ),
                     }));
                   }}
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
@@ -426,7 +489,7 @@ export function DispatchClient({
               Issued Delivery Challans ({challans.length})
             </h3>
             <div className="space-y-2">
-              {challans.map((c) => (
+              {filteredChallans.map((c) => (
                 <div
                   key={c.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"
@@ -612,7 +675,7 @@ export function DispatchClient({
               Generated Tax Invoices ({invoices.length})
             </h3>
             <div className="space-y-2">
-              {invoices.map((inv) => (
+              {filteredInvoices.map((inv) => (
                 <div
                   key={inv.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"

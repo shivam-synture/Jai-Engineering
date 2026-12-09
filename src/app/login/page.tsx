@@ -16,7 +16,7 @@ async function LoginContent() {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Staff Authentication</h1>
         <p className="text-sm text-slate-600 mt-0.5">
-          Supabase Auth &amp; Role-Based Access Control (Admin, Supervisor, QA/NDT, Stores, Operator, Accounts).
+          Auth &amp; Role-Based Access Control (Admin, Supervisor, QA/NDT, Stores, Operator, Accounts).
         </p>
       </div>
       <LoginClient

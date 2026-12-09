@@ -676,17 +676,17 @@ SELECT
     cv.in_code,
     COALESCE(pl.flange_standard_override, cv.flange_standard) AS flange_standard,
     pl.ksb_ordered_qty,
-    COALESCE(SUM(ib.received_qty), 0)::INT AS qty_received_total,
+    COALESCE(ib.total_received, 0)::INT AS qty_received_total,
     COUNT(DISTINCT CASE WHEN dc.challan_kind = 'JOB_WORK_REGULAR' THEN cp.id END)::INT AS qty_dispatched_billable,
     COUNT(DISTINCT CASE WHEN dc.challan_kind <> 'JOB_WORK_REGULAR' THEN cp.id END)::INT AS qty_returned_nb,
-    (COALESCE(SUM(ib.received_qty), 0) - COUNT(DISTINCT dcp.casting_piece_id))::INT AS bal_qty_at_jai,
+    (COALESCE(ib.total_received, 0) - COUNT(DISTINCT dcp.casting_piece_id))::INT AS bal_qty_at_jai,
     CASE
         WHEN po.flow_type = 'FOUNDRY_MEDIATED'
-        THEN (pl.ksb_ordered_qty - COALESCE(SUM(ib.received_qty), 0))::INT
+        THEN (pl.ksb_ordered_qty - COALESCE(ib.total_received, 0))::INT
         ELSE 0
     END AS bal_qty_from_foundry,
     pl.unit_rate_inr,
-    ((COALESCE(SUM(ib.received_qty), 0) - COUNT(DISTINCT dcp.casting_piece_id)) * pl.unit_rate_inr)::NUMERIC(14,2) AS wip_amount_inr,
+    ((COALESCE(ib.total_received, 0) - COUNT(DISTINCT dcp.casting_piece_id)) * pl.unit_rate_inr)::NUMERIC(14,2) AS wip_amount_inr,
     pl.ksb_required_month
 FROM public.po_line_items pl
 JOIN public.purchase_orders po ON po.id = pl.purchase_order_id
@@ -694,11 +694,15 @@ JOIN public.customers cust ON cust.id = po.customer_id
 JOIN public.customers oem ON oem.id = po.end_oem_id
 JOIN public.components comp ON comp.id = pl.component_id
 LEFT JOIN public.component_variants cv ON cv.id = pl.variant_id
-LEFT JOIN public.inward_batches ib ON ib.po_line_item_id = pl.id
+LEFT JOIN (
+    SELECT po_line_item_id, COALESCE(SUM(received_qty), 0)::BIGINT AS total_received
+    FROM public.inward_batches
+    GROUP BY po_line_item_id
+) ib ON ib.po_line_item_id = pl.id
 LEFT JOIN public.casting_pieces cp ON cp.po_line_item_id = pl.id
 LEFT JOIN public.delivery_challan_pieces dcp ON dcp.casting_piece_id = cp.id
 LEFT JOIN public.delivery_challans dc ON dc.id = dcp.challan_id
-GROUP BY pl.id, po.id, cust.short_name, oem.short_name, comp.id, cv.id;
+GROUP BY pl.id, po.id, cust.short_name, oem.short_name, comp.id, cv.id, ib.total_received;
 
 -- ============================================================================
 -- 9. ROW LEVEL SECURITY (RLS) POLICIES — STRICT TO authenticated + SELECT WRAPPERS

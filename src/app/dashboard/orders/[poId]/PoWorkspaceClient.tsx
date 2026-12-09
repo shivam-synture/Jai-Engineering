@@ -1,0 +1,855 @@
+"use client";
+
+import Link from "next/link";
+import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import {
+  addPoLineItemAction,
+  deletePoLineItemAction,
+  logInwardBatchAction,
+} from "@/lib/actions/operations";
+import type {
+  CastingPieceRow,
+  DeliveryChallanRow,
+  HydroCertificateRow,
+  InspectionReportRow,
+  LptCertificateRow,
+  PoBalanceRow,
+  PoLineDetailRow,
+  TaxInvoiceRow,
+} from "@/lib/dal/operations";
+import type { ComponentRecord } from "@/types/erp";
+import { ComponentCombobox } from "@/components/ComponentCombobox";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  Gauge,
+  PackagePlus,
+  Plus,
+  Trash2,
+  Truck,
+  Wrench,
+  X,
+} from "lucide-react";
+
+interface PoHeader {
+  id: string;
+  flow_type: "DIRECT" | "FOUNDRY_MEDIATED";
+  customer_id: string;
+  end_oem_id: string;
+  ksb_po_no: string;
+  ksb_po_date: string | null;
+  foundry_po_ref: string | null;
+  payment_terms: string | null;
+  delivery_terms: string | null;
+  buyer_contact_name: string | null;
+  priority: "NORMAL" | "P1" | "P2" | "P3" | "URGENT";
+  financial_year: string;
+  remarks: string | null;
+  customer?: { id: string; company_name: string; short_name: string } | null;
+  end_oem?: { id: string; company_name: string; short_name: string } | null;
+}
+
+type EnrichedLineItem = PoLineDetailRow & {
+  component?: {
+    id: string;
+    name: string;
+    size_label: string;
+    base_drawing_no: string;
+    drawing_rev: string | null;
+  } | null;
+  variant?: {
+    id: string;
+    material_grade: string;
+    in_code: string | null;
+    raw_code: string | null;
+    flange_standard: string | null;
+    job_work_rate_inr: number;
+  } | null;
+};
+
+interface InwardBatchSummary {
+  id: string;
+  po_line_item_id: string;
+  inward_challan_no: string;
+  inward_challan_date: string;
+  received_date: string;
+  received_qty: number;
+  ksb_batch_ref: string | null;
+  jsons_dc_no: string | null;
+}
+
+export function PoWorkspaceClient({
+  po,
+  lineItems,
+  balances,
+  inwardBatches,
+  pieces,
+  reports,
+  hydroCerts,
+  lptCerts,
+  challans,
+  invoices,
+  catalogComponents,
+}: {
+  po: PoHeader;
+  lineItems: EnrichedLineItem[];
+  balances: PoBalanceRow[];
+  inwardBatches: InwardBatchSummary[];
+  pieces: CastingPieceRow[];
+  reports: InspectionReportRow[];
+  hydroCerts: HydroCertificateRow[];
+  lptCerts: LptCertificateRow[];
+  challans: DeliveryChallanRow[];
+  invoices: TaxInvoiceRow[];
+  catalogComponents: ComponentRecord[];
+}) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+  const [err, setErr] = useState<string | null>(null);
+  const [okMsg, setOkMsg] = useState<string | null>(null);
+
+  const track = po.flow_type === "FOUNDRY_MEDIATED" ? "JSONS" : "KSB";
+  const balMap = new Map(balances.map((b) => [b.po_line_item_id, b]));
+
+  // Add Component to PO modal
+  const [addCompOpen, setAddCompOpen] = useState(false);
+  const firstComp = catalogComponents[0];
+  const firstVar = firstComp?.variants?.[0];
+  const [newLine, setNewLine] = useState({
+    line_item_no: String((lineItems.length + 1) * 10).padStart(5, "0"),
+    component_id: firstComp?.id ?? "",
+    variant_id: firstVar?.id ?? "",
+    ksb_ordered_qty: "4",
+    unit_rate_inr: String(firstVar?.job_work_rate_inr ?? 0),
+    production_order_no: "",
+    raw_material_code: firstVar?.raw_code ?? "",
+    hydro_plan_ref: firstComp?.hydro_test_plan ?? "QN 10439 & IT 02176 C REV. 4",
+    delivery_date: "",
+    product_code: "",
+    jsons_po_seq_no: "",
+    draw_ref_no: "",
+  });
+
+  // Inward modal for a specific PO Component
+  const [inwardLine, setInwardLine] = useState<EnrichedLineItem | null>(null);
+  const [inwardForm, setInwardForm] = useState({
+    inward_challan_no: "",
+    inward_challan_date: new Date().toISOString().slice(0, 10),
+    received_date: new Date().toISOString().slice(0, 10),
+    ksb_batch_ref: "",
+    jsons_dc_no: "",
+    start_sr_no: "064",
+    qty: 4,
+    default_heat: "12K26",
+  });
+  const [pieceDrafts, setPieceDrafts] = useState<
+    { jai_serial_no: string; heat_no: string; po_piece_ref: string; jsons_po_seq_ref: string }[]
+  >([]);
+
+  function buildDrafts(startSr: string, qty: number, heat: string, line: EnrichedLineItem) {
+    const startNum = parseInt(startSr, 10) || 1;
+    const width = Math.max(3, startSr.length);
+    return Array.from({ length: qty }, (_, i) => ({
+      jai_serial_no: String(startNum + i).padStart(width, "0"),
+      heat_no: heat,
+      po_piece_ref: `${po.ksb_po_no}/${line.line_item_no}`,
+      jsons_po_seq_ref: line.jsons_po_seq_no ?? "",
+    }));
+  }
+
+  function openInwardForLine(line: EnrichedLineItem) {
+    const maxExisting = pieces
+      .map((p) => parseInt(p.jai_serial_no, 10))
+      .filter((n) => !Number.isNaN(n))
+      .reduce((a, b) => Math.max(a, b), 63);
+    const nextSr = String(maxExisting + 1).padStart(3, "0");
+    const bal = balMap.get(line.id);
+    const remaining = Math.max(1, (line.ksb_ordered_qty ?? 1) - (bal?.qty_received_total ?? 0));
+    const qty = remaining;
+    setInwardLine(line);
+    setInwardForm({
+      inward_challan_no: "",
+      inward_challan_date: new Date().toISOString().slice(0, 10),
+      received_date: new Date().toISOString().slice(0, 10),
+      ksb_batch_ref: "",
+      jsons_dc_no: "",
+      start_sr_no: nextSr,
+      qty,
+      default_heat: "12K26",
+    });
+    setPieceDrafts(buildDrafts(nextSr, qty, "12K26", line));
+    setErr(null);
+  }
+
+  function handleAddLine(e: React.FormEvent) {
+    e.preventDefault();
+    setErr(null);
+    startTransition(async () => {
+      const res = await addPoLineItemAction({
+        purchase_order_id: po.id,
+        ...newLine,
+        flange_confirmed: true,
+      });
+      if (!res.ok) {
+        setErr(res.error || "Failed to add component to PO.");
+        return;
+      }
+      setAddCompOpen(false);
+      setOkMsg("Component added to Purchase Order.");
+      router.refresh();
+    });
+  }
+
+  function handleDeleteLine(lineId: string) {
+    setErr(null);
+    startTransition(async () => {
+      const res = await deletePoLineItemAction(lineId, po.id);
+      if (!res.ok) {
+        setErr(res.error || "Cannot remove component.");
+        return;
+      }
+      setOkMsg("Removed component from PO.");
+      router.refresh();
+    });
+  }
+
+  function handleSaveInward(e: React.FormEvent) {
+    e.preventDefault();
+    if (!inwardLine) return;
+    setErr(null);
+    startTransition(async () => {
+      const res = await logInwardBatchAction({
+        po_line_item_id: inwardLine.id,
+        inward_challan_no: inwardForm.inward_challan_no,
+        inward_challan_date: inwardForm.inward_challan_date,
+        received_date: inwardForm.received_date,
+        ksb_batch_ref: inwardForm.ksb_batch_ref || null,
+        jsons_dc_no: inwardForm.jsons_dc_no || null,
+        pieces: pieceDrafts.map((p) => ({
+          ...p,
+          incoming_crack: false,
+          incoming_crack_note: null,
+        })),
+      });
+      if (!res.ok) {
+        setErr(res.error || "Failed to log inward batch.");
+        return;
+      }
+      setInwardLine(null);
+      setOkMsg(`Logged ${pieceDrafts.length} serialized pieces under PO ${po.ksb_po_no}.`);
+      router.refresh();
+    });
+  }
+
+  const totalOrdered = balances.reduce((s, b) => s + (b.ksb_ordered_qty || 0), 0);
+  const totalRecd = balances.reduce((s, b) => s + (b.qty_received_total || 0), 0);
+  const totalDisp = balances.reduce((s, b) => s + (b.qty_dispatched_billable || 0), 0);
+  const totalBal = balances.reduce((s, b) => s + (b.bal_qty_at_jai || 0), 0);
+
+  const inpirCount = reports.filter((r) => r.report_kind === "INPIR").length;
+  const pdiCount = reports.filter((r) => r.report_kind === "PDI").length;
+
+  // Group Our Challan traceability across PDI -> Hydro -> Delivery Challan -> Tax Invoice
+  const challanNumbers = Array.from(
+    new Set([
+      ...reports.map((r) => r.challan_no).filter((x): x is string => Boolean(x)),
+      ...hydroCerts.map((h) => h.challan_no).filter((x): x is string => Boolean(x)),
+      ...challans.map((c) => c.challan_no),
+    ])
+  );
+
+  return (
+    <div className="space-y-5">
+      {/* Top Breadcrumb & PO Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Link
+            href={`/dashboard/orders?track=${track}`}
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 mb-1"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to Purchase Orders Ledger
+          </Link>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 font-mono">
+              PO {po.ksb_po_no}
+            </h1>
+            <span
+              className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold border ${
+                po.flow_type === "DIRECT"
+                  ? "bg-blue-50 text-blue-800 border-blue-200"
+                  : "bg-amber-50 text-amber-800 border-amber-200"
+              }`}
+            >
+              {po.flow_type === "DIRECT" ? "KSB DIRECT" : "JSONS FOUNDRY"}
+            </span>
+            <span className="rounded bg-slate-100 border border-slate-200 px-2 py-0.5 text-xs font-medium text-slate-700">
+              {lineItems.length} Component{lineItems.length === 1 ? "" : "s"}
+            </span>
+          </div>
+          <p className="text-xs text-slate-600 mt-1">
+            Billing: <strong>{po.customer?.company_name ?? "—"}</strong> · End OEM:{" "}
+            <strong>{po.end_oem?.short_name ?? "—"}</strong> · PO Date: {po.ksb_po_date ?? "—"} ·
+            FY {po.financial_year}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setNewLine((p) => ({
+              ...p,
+              line_item_no: String((lineItems.length + 1) * 10).padStart(5, "0"),
+            }));
+            setAddCompOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700"
+        >
+          <Plus className="h-4 w-4" /> Add Component to this PO
+        </button>
+      </div>
+
+      {err && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+          {err}
+        </div>
+      )}
+      {okMsg && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+          {okMsg}
+        </div>
+      )}
+
+      {/* PO Summary KPIs */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="rounded-lg border border-slate-200 bg-white p-3">
+          <div className="text-[11px] uppercase tracking-wider text-slate-500">Ordered</div>
+          <div className="text-xl font-bold text-slate-900 num">{totalOrdered}</div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white p-3">
+          <div className="text-[11px] uppercase tracking-wider text-slate-500">Received</div>
+          <div className="text-xl font-bold text-blue-700 num">{totalRecd}</div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white p-3">
+          <div className="text-[11px] uppercase tracking-wider text-slate-500">Dispatched</div>
+          <div className="text-xl font-bold text-emerald-700 num">{totalDisp}</div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white p-3">
+          <div className="text-[11px] uppercase tracking-wider text-slate-500">Bal @ Jai</div>
+          <div className="text-xl font-bold text-indigo-700 num">{totalBal}</div>
+        </div>
+      </div>
+
+      {/* PO-Scoped 6-Stage Flow Links */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
+        <div className="text-xs font-semibold text-slate-800">
+          PO-Scoped End-to-End Flow (All stages below open filtered strictly to PO {po.ksb_po_no})
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+          <div className="rounded-lg border border-blue-300 bg-blue-50 p-2.5">
+            <div className="font-semibold text-blue-900">1. PO &amp; Inward</div>
+            <div className="text-[11px] text-blue-700 mt-0.5">{pieces.length} pieces logged</div>
+          </div>
+          <Link
+            href={`/dashboard/production?track=${track}&po=${po.id}`}
+            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-blue-400 hover:bg-blue-50/40 transition"
+          >
+            <div className="font-semibold text-slate-900 flex items-center justify-between">
+              2. 1st Piece INPIR <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
+            </div>
+            <div className="text-[11px] text-slate-600 mt-0.5">{inpirCount} report(s)</div>
+          </Link>
+          <Link
+            href={`/dashboard/quality?track=${track}&po=${po.id}`}
+            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-blue-400 hover:bg-blue-50/40 transition"
+          >
+            <div className="font-semibold text-slate-900 flex items-center justify-between">
+              3. PDI Report <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
+            </div>
+            <div className="text-[11px] text-slate-600 mt-0.5">{pdiCount} report(s)</div>
+          </Link>
+          <Link
+            href={`/dashboard/quality?track=${track}&po=${po.id}&tab=${track === "JSONS" ? "lpt" : "hydro"}`}
+            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-teal-400 hover:bg-teal-50/40 transition"
+          >
+            <div className="font-semibold text-slate-900 flex items-center justify-between">
+              4. {track === "JSONS" ? "LPT Cert" : "Hydro Test"}{" "}
+              <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
+            </div>
+            <div className="text-[11px] text-slate-600 mt-0.5">
+              {track === "JSONS" ? lptCerts.length : hydroCerts.length} cert(s)
+            </div>
+          </Link>
+          <Link
+            href={`/dashboard/dispatch?track=${track}&po=${po.id}`}
+            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-indigo-400 hover:bg-indigo-50/40 transition"
+          >
+            <div className="font-semibold text-slate-900 flex items-center justify-between">
+              5. Delivery Challan <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
+            </div>
+            <div className="text-[11px] text-slate-600 mt-0.5">{challans.length} challan(s)</div>
+          </Link>
+          <Link
+            href={`/dashboard/dispatch?track=${track}&po=${po.id}&tab=invoice`}
+            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-emerald-400 hover:bg-emerald-50/40 transition"
+          >
+            <div className="font-semibold text-slate-900 flex items-center justify-between">
+              6. Tax Invoice <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
+            </div>
+            <div className="text-[11px] text-slate-600 mt-0.5">{invoices.length} invoice(s)</div>
+          </Link>
+        </div>
+      </div>
+
+      {/* PO Components Table */}
+      <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Components in PO {po.ksb_po_no} ({lineItems.length})
+          </h2>
+        </div>
+        <table className="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider">
+              <th className="py-2.5 px-3">Item</th>
+              <th className="py-2.5 px-3">Component &amp; Drawing</th>
+              <th className="py-2.5 px-3">Material / IN Code</th>
+              <th className="py-2.5 px-3 text-right">Ordered</th>
+              <th className="py-2.5 px-3 text-right">Recd</th>
+              <th className="py-2.5 px-3 text-right">Disp</th>
+              <th className="py-2.5 px-3 text-right">Bal @ Jai</th>
+              <th className="py-2.5 px-3 text-right">Rate</th>
+              <th className="py-2.5 px-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200">
+            {lineItems.map((ln) => {
+              const bal = balMap.get(ln.id);
+              const lineBatches = inwardBatches.filter((b) => b.po_line_item_id === ln.id);
+              return (
+                <tr key={ln.id} className="hover:bg-slate-50">
+                  <td className="py-2.5 px-3 font-mono font-semibold">{ln.line_item_no}</td>
+                  <td className="py-2.5 px-3">
+                    <div className="font-semibold text-slate-900">
+                      {ln.component?.name} ({ln.component?.size_label})
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500">
+                      {ln.component?.base_drawing_no} {ln.component?.drawing_rev}
+                    </div>
+                  </td>
+                  <td className="py-2.5 px-3 font-mono text-[11px]">
+                    {ln.variant?.material_grade ?? "—"} · {ln.variant?.in_code ?? "—"}
+                  </td>
+                  <td className="py-2.5 px-3 text-right num font-semibold">{ln.ksb_ordered_qty}</td>
+                  <td className="py-2.5 px-3 text-right num">{bal?.qty_received_total ?? 0}</td>
+                  <td className="py-2.5 px-3 text-right num text-emerald-700 font-semibold">
+                    {bal?.qty_dispatched_billable ?? 0}
+                  </td>
+                  <td className="py-2.5 px-3 text-right num font-bold text-indigo-700">
+                    {bal?.bal_qty_at_jai ?? 0}
+                  </td>
+                  <td className="py-2.5 px-3 text-right num">
+                    ₹{Number(ln.unit_rate_inr).toLocaleString("en-IN")}
+                  </td>
+                  <td className="py-2.5 px-3 text-right">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openInwardForLine(ln)}
+                        className="inline-flex items-center gap-1 rounded bg-blue-50 border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                      >
+                        <PackagePlus className="h-3.5 w-3.5" /> Log Inward
+                      </button>
+                      {lineBatches.length === 0 && lineItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLine(ln.id)}
+                          disabled={isPending}
+                          className="rounded border border-rose-200 bg-rose-50 p-1 text-rose-600 hover:bg-rose-100"
+                          title="Remove component from PO"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Our Challan No. Traceability Matrix */}
+      <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+        <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+          Challan &amp; Lot Traceability for PO {po.ksb_po_no}
+        </h2>
+        {challanNumbers.length === 0 ? (
+          <div className="text-xs text-slate-500">
+            No Our Challan No. lots recorded yet. Create a PDI Report, Hydro Certificate, or Delivery Challan for this PO to see lot traceability here.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+            {challanNumbers.map((chNo) => {
+              const chReports = reports.filter((r) => r.challan_no === chNo);
+              const chHydro = hydroCerts.filter((h) => h.challan_no === chNo);
+              const chDc = challans.find((c) => c.challan_no === chNo);
+              const chInv = chDc ? invoices.find((i) => i.challan_id === chDc.id) : undefined;
+              return (
+                <div
+                  key={chNo}
+                  className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-bold text-slate-900">Challan {chNo}</span>
+                    {chInv ? (
+                      <span className="rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.5 text-[10px] font-semibold">
+                        Invoiced {chInv.invoice_no}
+                      </span>
+                    ) : chDc ? (
+                      <span className="rounded bg-indigo-100 text-indigo-800 px-1.5 py-0.5 text-[10px] font-semibold">
+                        DC Issued
+                      </span>
+                    ) : (
+                      <span className="rounded bg-amber-100 text-amber-800 px-1.5 py-0.5 text-[10px] font-semibold">
+                        In QC
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-600 space-y-0.5">
+                    <div className="flex items-center gap-1">
+                      <ClipboardCheck className="h-3 w-3 text-blue-600" />
+                      PDI: {chReports.map((r) => r.report_no).join(", ") || "Pending"}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Gauge className="h-3 w-3 text-teal-600" />
+                      Hydro: {chHydro.map((h) => h.certificate_no).join(", ") || "Pending"}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Truck className="h-3 w-3 text-indigo-600" />
+                      DC: {chDc ? `${chDc.challan_no} (${chDc.ok_qty} OK)` : "Pending"}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <FileText className="h-3 w-3 text-emerald-600" />
+                      Invoice: {chInv ? `${chInv.invoice_no} (₹${Number(chInv.grand_total_inr).toLocaleString("en-IN")})` : "Pending"}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Serialized Pieces for this PO */}
+      <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <Wrench className="h-4 w-4 text-blue-600" />
+            Serialized Castings in PO {po.ksb_po_no} ({pieces.length})
+          </h2>
+        </div>
+        {pieces.length === 0 ? (
+          <div className="text-xs text-slate-500">
+            No inward pieces logged yet. Click <strong>Log Inward</strong> on any PO Component above.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+            {pieces.map((p) => (
+              <div key={p.id} className="rounded border border-slate-200 bg-slate-50/50 p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-bold text-slate-900">Sr.No.{p.jai_serial_no}</span>
+                  <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold">
+                    {p.current_status}
+                  </span>
+                </div>
+                <div className="mt-1 text-[11px] text-slate-700 truncate">
+                  {p.po_line?.component?.name} ({p.po_line?.component?.size_label})
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono">Heat: {p.heat_no}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Add Component to PO Modal */}
+      {addCompOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={handleAddLine}
+            className="w-full max-w-2xl rounded-xl bg-white p-5 shadow-xl space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                Add Component to PO {po.ksb_po_no}
+              </h3>
+              <button type="button" onClick={() => setAddCompOpen(false)}>
+                <X className="h-4 w-4 text-slate-500" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Item No.</label>
+                <input
+                  value={newLine.line_item_no}
+                  onChange={(e) => setNewLine((p) => ({ ...p, line_item_no: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">Component *</label>
+                <ComponentCombobox
+                  components={catalogComponents}
+                  value={newLine.component_id}
+                  onChange={(compId) => {
+                    const comp = catalogComponents.find((c) => c.id === compId);
+                    const v = comp?.variants?.[0];
+                    setNewLine((p) => ({
+                      ...p,
+                      component_id: compId,
+                      variant_id: v?.id ?? "",
+                      unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
+                      raw_material_code: v?.raw_code ?? "",
+                      hydro_plan_ref: comp?.hydro_test_plan ?? p.hydro_plan_ref,
+                    }));
+                  }}
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Material / IN Variant</label>
+                <select
+                  value={newLine.variant_id}
+                  onChange={(e) => {
+                    const comp = catalogComponents.find((c) => c.id === newLine.component_id);
+                    const v = comp?.variants?.find((x) => x.id === e.target.value);
+                    setNewLine((p) => ({
+                      ...p,
+                      variant_id: e.target.value,
+                      unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
+                      raw_material_code: v?.raw_code ?? p.raw_material_code,
+                    }));
+                  }}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  {(
+                    catalogComponents.find((c) => c.id === newLine.component_id)?.variants ?? []
+                  ).map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.material_grade} · {v.in_code ?? "No IN"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Ordered Qty *</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  value={newLine.ksb_ordered_qty}
+                  onChange={(e) => setNewLine((p) => ({ ...p, ksb_ordered_qty: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Rate (INR)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={newLine.unit_rate_inr}
+                  onChange={(e) => setNewLine((p) => ({ ...p, unit_rate_inr: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setAddCompOpen(false)}
+                className="rounded border border-slate-300 px-3.5 py-2"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isPending}
+                className="rounded bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {isPending ? "Adding..." : "Add Component"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Log Inward Modal */}
+      {inwardLine && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
+          <form
+            onSubmit={handleSaveInward}
+            className="w-full max-w-3xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-8 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Log Inward — {inwardLine.component?.name} ({inwardLine.component?.size_label})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  PO {po.ksb_po_no} · Item {inwardLine.line_item_no}
+                </p>
+              </div>
+              <button type="button" onClick={() => setInwardLine(null)}>
+                <X className="h-4 w-4 text-slate-500" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Inward Challan No. *
+                </label>
+                <input
+                  required
+                  value={inwardForm.inward_challan_no}
+                  onChange={(e) =>
+                    setInwardForm((p) => ({ ...p, inward_challan_no: e.target.value }))
+                  }
+                  placeholder="KSB/DC/1042"
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Received Date *</label>
+                <input
+                  required
+                  type="date"
+                  value={inwardForm.received_date}
+                  onChange={(e) => setInwardForm((p) => ({ ...p, received_date: e.target.value }))}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Qty *</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={inwardForm.qty}
+                  onChange={(e) => {
+                    const q = Math.max(1, Math.min(1000, Number(e.target.value) || 1));
+                    setInwardForm((p) => ({ ...p, qty: q }));
+                    setPieceDrafts(
+                      buildDrafts(inwardForm.start_sr_no, q, inwardForm.default_heat, inwardLine)
+                    );
+                  }}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Start Sr. No.</label>
+                <input
+                  value={inwardForm.start_sr_no}
+                  onChange={(e) => {
+                    setInwardForm((p) => ({ ...p, start_sr_no: e.target.value }));
+                    setPieceDrafts(
+                      buildDrafts(
+                        e.target.value,
+                        inwardForm.qty,
+                        inwardForm.default_heat,
+                        inwardLine
+                      )
+                    );
+                  }}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Default Heat Code</label>
+                <input
+                  value={inwardForm.default_heat}
+                  onChange={(e) => {
+                    setInwardForm((p) => ({ ...p, default_heat: e.target.value }));
+                    setPieceDrafts(
+                      buildDrafts(inwardForm.start_sr_no, inwardForm.qty, e.target.value, inwardLine)
+                    );
+                  }}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="max-h-56 overflow-y-auto rounded border border-slate-200">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th className="py-1.5 px-2.5">Job Sr. No.</th>
+                    <th className="py-1.5 px-2.5">Heat Code</th>
+                    <th className="py-1.5 px-2.5">PO Ref</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pieceDrafts.map((pd, i) => (
+                    <tr key={i}>
+                      <td className="py-1 px-2.5">
+                        <input
+                          required
+                          value={pd.jai_serial_no}
+                          onChange={(e) =>
+                            setPieceDrafts((prev) =>
+                              prev.map((x, idx) =>
+                                idx === i ? { ...x, jai_serial_no: e.target.value } : x
+                              )
+                            )
+                          }
+                          className="w-24 rounded border border-slate-300 px-2 py-1 font-mono"
+                        />
+                      </td>
+                      <td className="py-1 px-2.5">
+                        <input
+                          required
+                          value={pd.heat_no}
+                          onChange={(e) =>
+                            setPieceDrafts((prev) =>
+                              prev.map((x, idx) =>
+                                idx === i ? { ...x, heat_no: e.target.value } : x
+                              )
+                            )
+                          }
+                          className="w-28 rounded border border-slate-300 px-2 py-1 font-mono"
+                        />
+                      </td>
+                      <td className="py-1 px-2.5 font-mono text-slate-600">{pd.po_piece_ref}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setInwardLine(null)}
+                className="rounded border border-slate-300 px-3.5 py-2"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isPending}
+                className="rounded bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {isPending ? "Saving..." : "Save Inward Batch & Pieces"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

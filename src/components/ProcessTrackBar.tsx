@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { CheckCircle2, ArrowRight } from "lucide-react";
+import { CheckCircle2, ArrowRight, ExternalLink } from "lucide-react";
+import type { PoOption } from "@/lib/dal/operations";
 
 export type CustomerTrack = "ALL" | "KSB" | "JSONS";
 
@@ -34,12 +35,40 @@ export function ProcessTrackBar({
   track,
   onTrackChange,
   activeStep,
+  poOptions,
+  selectedPoId = "",
+  onPoChange,
+  selectedPoLineId = "",
+  onPoLineChange,
+  challanFilter = "",
+  onChallanFilterChange,
 }: {
   track: CustomerTrack;
   onTrackChange: (t: CustomerTrack) => void;
   activeStep: number;
+  poOptions?: PoOption[];
+  selectedPoId?: string;
+  onPoChange?: (poId: string) => void;
+  selectedPoLineId?: string;
+  onPoLineChange?: (poLineId: string) => void;
+  challanFilter?: string;
+  onChallanFilterChange?: (challan: string) => void;
 }) {
   const steps = track === "JSONS" ? JSONS_STEPS : KSB_STEPS;
+  const activePo = poOptions?.find((p) => p.id === selectedPoId);
+  const stepHref = (baseHref: string) => {
+    const params = new URLSearchParams();
+    const [, qs] = baseHref.split("?");
+    if (qs) {
+      for (const [k, v] of new URLSearchParams(qs).entries()) params.set(k, v);
+    }
+    if (selectedPoId) params.set("po", selectedPoId);
+    if (selectedPoLineId) params.set("poLine", selectedPoLineId);
+    if (challanFilter) params.set("challan", challanFilter);
+    const path = baseHref.split("?")[0];
+    const query = params.toString();
+    return query ? `${path}?${query}` : path;
+  };
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm space-y-3">
@@ -91,6 +120,77 @@ export function ProcessTrackBar({
         </div>
       </div>
 
+      {poOptions && poOptions.length > 0 && onPoChange && (
+        <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs">
+          <div className="flex items-center gap-1.5">
+            <span className="font-semibold text-slate-700">Active PO:</span>
+            <select
+              value={selectedPoId}
+              onChange={(e) => {
+                onPoChange(e.target.value);
+                if (onPoLineChange) onPoLineChange("");
+              }}
+              className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs"
+            >
+              <option value="">All POs (Global)</option>
+              {poOptions
+                .filter((p) =>
+                  track === "KSB"
+                    ? p.flow_type === "DIRECT"
+                    : track === "JSONS"
+                      ? p.flow_type === "FOUNDRY_MEDIATED"
+                      : true
+                )
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    PO {p.ksb_po_no} · {p.customer_name} ({p.lines.length} Comp.)
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          {activePo && onPoLineChange && (
+            <div className="flex items-center gap-1.5">
+              <span className="font-semibold text-slate-700">PO Component:</span>
+              <select
+                value={selectedPoLineId}
+                onChange={(e) => onPoLineChange(e.target.value)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+              >
+                <option value="">All PO Components ({activePo.lines.length})</option>
+                {activePo.lines.map((ln) => (
+                  <option key={ln.po_line_item_id} value={ln.po_line_item_id}>
+                    Item {ln.line_item_no}: {ln.component_name} ({ln.size_label}) ·{" "}
+                    {ln.in_code ?? ln.material_grade ?? ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {onChallanFilterChange && (
+            <div className="flex items-center gap-1.5">
+              <span className="font-semibold text-slate-700">Our Challan:</span>
+              <input
+                value={challanFilter}
+                onChange={(e) => onChallanFilterChange(e.target.value)}
+                placeholder="e.g. 26/645"
+                className="w-28 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs"
+              />
+            </div>
+          )}
+
+          {activePo && (
+            <Link
+              href={`/dashboard/orders/${activePo.id}`}
+              className="ml-auto inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              PO Workspace <ExternalLink className="h-3 w-3" />
+            </Link>
+          )}
+        </div>
+      )}
+
       {track !== "ALL" && (
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {steps.map((s, idx) => {
@@ -103,7 +203,7 @@ export function ProcessTrackBar({
             return (
               <div key={s.step} className="flex items-center gap-1.5 shrink-0">
                 <Link
-                  href={s.href}
+                  href={stepHref(s.href)}
                   className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition ${
                     isCurrent
                       ? `${activeColors} font-semibold shadow-sm`

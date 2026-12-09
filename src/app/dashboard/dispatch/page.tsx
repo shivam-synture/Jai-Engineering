@@ -1,15 +1,20 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
-import { getOperationalSummary, listDispatchDocuments } from "@/lib/dal/operations";
+import {
+  getOperationalSummary,
+  listDispatchDocuments,
+  listPurchaseOrderOptions,
+} from "@/lib/dal/operations";
 import { listCustomers } from "@/lib/dal/customers";
 import { DispatchClient } from "./DispatchClient";
 
 async function DispatchContent() {
   await connection();
-  const [ops, docs, custRes] = await Promise.all([
+  const [ops, docs, custRes, poOptions] = await Promise.all([
     getOperationalSummary(),
     listDispatchDocuments(),
     listCustomers(),
+    listPurchaseOrderOptions(),
   ]);
 
   return (
@@ -18,6 +23,7 @@ async function DispatchContent() {
       challans={docs.challans}
       invoices={docs.invoices}
       customers={custRes.customers}
+      poOptions={poOptions}
       source={ops.source}
     />
   );

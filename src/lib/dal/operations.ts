@@ -624,3 +624,260 @@ export async function listLptCertificates(): Promise<LptCertificateRow[]> {
 
   return (data ?? []) as unknown as LptCertificateRow[];
 }
+
+export interface PoOptionLine {
+  po_line_item_id: string;
+  line_item_no: string;
+  component_id: string;
+  component_name: string;
+  size_label: string;
+  base_drawing_no: string;
+  in_code: string | null;
+  material_grade: string | null;
+  ksb_ordered_qty: number;
+}
+
+export interface PoOption {
+  id: string;
+  ksb_po_no: string;
+  ksb_po_date: string | null;
+  flow_type: "DIRECT" | "FOUNDRY_MEDIATED";
+  customer_id: string;
+  customer_name: string;
+  end_oem_id: string;
+  end_oem_name: string;
+  priority: "NORMAL" | "P1" | "P2" | "P3" | "URGENT";
+  lines: PoOptionLine[];
+}
+
+export async function listPurchaseOrderOptions(): Promise<PoOption[]> {
+  if (!isSupabaseConfigured()) return [];
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return [];
+
+  const { data } = await supabase
+    .from("purchase_orders")
+    .select(
+      `
+      id, ksb_po_no, ksb_po_date, flow_type, customer_id, end_oem_id, priority,
+      customer:customers!purchase_orders_customer_id_fkey(short_name),
+      end_oem:customers!purchase_orders_end_oem_id_fkey(short_name),
+      po_line_items(
+        id, line_item_no, component_id, ksb_ordered_qty,
+        component:components(name, size_label, base_drawing_no),
+        variant:component_variants(material_grade, in_code)
+      )
+    `
+    )
+    .order("created_at", { ascending: false })
+    .limit(100);
+
+  return (data ?? []).map((row) => {
+    const r = row as unknown as {
+      id: string;
+      ksb_po_no: string;
+      ksb_po_date: string | null;
+      flow_type: "DIRECT" | "FOUNDRY_MEDIATED";
+      customer_id: string;
+      end_oem_id: string;
+      priority: "NORMAL" | "P1" | "P2" | "P3" | "URGENT";
+      customer?: { short_name: string } | null;
+      end_oem?: { short_name: string } | null;
+      po_line_items?: {
+        id: string;
+        line_item_no: string;
+        component_id: string;
+        ksb_ordered_qty: number;
+        component?: { name: string; size_label: string; base_drawing_no: string } | null;
+        variant?: { material_grade: string; in_code: string | null } | null;
+      }[];
+    };
+    return {
+      id: r.id,
+      ksb_po_no: r.ksb_po_no,
+      ksb_po_date: r.ksb_po_date,
+      flow_type: r.flow_type,
+      customer_id: r.customer_id,
+      customer_name: r.customer?.short_name ?? "—",
+      end_oem_id: r.end_oem_id,
+      end_oem_name: r.end_oem?.short_name ?? "—",
+      priority: r.priority,
+      lines: (r.po_line_items ?? []).map((l) => ({
+        po_line_item_id: l.id,
+        line_item_no: l.line_item_no,
+        component_id: l.component_id,
+        component_name: l.component?.name ?? "Component",
+        size_label: l.component?.size_label ?? "",
+        base_drawing_no: l.component?.base_drawing_no ?? "",
+        in_code: l.variant?.in_code ?? null,
+        material_grade: l.variant?.material_grade ?? null,
+        ksb_ordered_qty: l.ksb_ordered_qty,
+      })),
+    };
+  });
+}
+
+export async function getPurchaseOrderWorkspace(poId: string) {
+  if (!isSupabaseConfigured()) return null;
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return null;
+
+  const { data: po } = await supabase
+    .from("purchase_orders")
+    .select(
+      `
+      *,
+      customer:customers!purchase_orders_customer_id_fkey(id, company_name, short_name),
+      end_oem:customers!purchase_orders_end_oem_id_fkey(id, company_name, short_name)
+    `
+    )
+    .eq("id", poId)
+    .single();
+
+  if (!po) return null;
+
+  const [
+    { data: lineItems },
+    { data: allBalances },
+    allReports,
+    allHydro,
+    allLpt,
+    dispatchDocs,
+  ] = await Promise.all([
+    supabase
+      .from("po_line_items")
+      .select(
+        `
+        *,
+        component:components(id, name, size_label, base_drawing_no, drawing_rev, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
+        variant:component_variants(id, material_grade, in_code, raw_code, flange_standard, job_work_rate_inr)
+      `
+      )
+      .eq("purchase_order_id", poId)
+      .order("line_item_no", { ascending: true }),
+    supabase.from("v_po_dual_balance").select("*"),
+    listInspectionReports(),
+    listHydroCertificates(),
+    listLptCertificates(),
+    listDispatchDocuments(),
+  ]);
+  const allChallans = dispatchDocs.challans;
+  const allInvoices = dispatchDocs.invoices;
+
+  const lineIds = (lineItems ?? []).map((l) => (l as { id: string }).id);
+  const { data: inwardBatches } =
+    lineIds.length > 0
+      ? await supabase
+          .from("inward_batches")
+          .select("*")
+          .in("po_line_item_id", lineIds)
+          .order("received_date", { ascending: false })
+      : { data: [] };
+
+  const { data: pieces } =
+    lineIds.length > 0
+      ? await supabase
+          .from("casting_pieces")
+          .select(
+            `
+            id, inward_batch_id, po_line_item_id, jai_serial_no, heat_no, po_piece_ref, jsons_po_seq_ref,
+            current_status, repair_cycle_count, incoming_crack_note, created_at,
+            po_line:po_line_items(
+              id, unit_rate_inr, production_order_no, raw_material_code, product_code, jsons_po_seq_no, draw_ref_no,
+              purchase_order:purchase_orders(id, flow_type, ksb_po_no, ksb_po_date, customer_id, end_oem_id),
+              component:components(id, name, size_label, base_drawing_no, drawing_rev, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
+              variant:component_variants(id, material_grade, in_code, raw_code, flange_standard)
+            )
+          `
+          )
+          .in("po_line_item_id", lineIds)
+          .order("jai_serial_no", { ascending: true })
+      : { data: [] };
+
+  const pieceIds = new Set((pieces ?? []).map((p) => (p as { id: string }).id));
+  const lineIdSet = new Set(lineIds);
+  const ksbPoNo = (po as { ksb_po_no: string }).ksb_po_no;
+
+  const balancesByLine = new Map(
+    ((allBalances ?? []) as PoBalanceRow[])
+      .filter((b) => lineIdSet.has(b.po_line_item_id))
+      .map((b) => [b.po_line_item_id, b])
+  );
+
+  const poReports = allReports.filter((r) =>
+    (r.observations ?? []).some((o) => pieceIds.has(o.casting_piece_id))
+  );
+  const poHydro = allHydro.filter(
+    (h) =>
+      h.po_no === ksbPoNo ||
+      (h.pieces ?? []).some((hp) => hp.piece && pieceIds.has(hp.piece.id))
+  );
+  const poLpt = allLpt.filter((l) => l.ksb_po_no === ksbPoNo);
+  const poChallans = allChallans.filter(
+    (c) =>
+      c.po_no === ksbPoNo ||
+      (c.pieces ?? []).some((cp) => cp.piece && pieceIds.has(cp.piece.id))
+  );
+  const poChallanIds = new Set(poChallans.map((c) => c.id));
+  const poInvoices = allInvoices.filter(
+    (inv) => inv.po_no === ksbPoNo || inv.ksb_po_no === ksbPoNo || poChallanIds.has(inv.challan_id)
+  );
+
+  return {
+    po: po as unknown as {
+      id: string;
+      flow_type: "DIRECT" | "FOUNDRY_MEDIATED";
+      customer_id: string;
+      end_oem_id: string;
+      ksb_po_no: string;
+      ksb_po_date: string | null;
+      foundry_po_ref: string | null;
+      payment_terms: string | null;
+      delivery_terms: string | null;
+      buyer_contact_name: string | null;
+      priority: "NORMAL" | "P1" | "P2" | "P3" | "URGENT";
+      financial_year: string;
+      remarks: string | null;
+      customer?: { id: string; company_name: string; short_name: string } | null;
+      end_oem?: { id: string; company_name: string; short_name: string } | null;
+    },
+    lineItems: (lineItems ?? []) as unknown as (PoLineDetailRow & {
+      component?: {
+        id: string;
+        name: string;
+        size_label: string;
+        base_drawing_no: string;
+        drawing_rev: string | null;
+        pdi_format_code: string | null;
+        inpir_format_code: string | null;
+        hydro_test_plan: string | null;
+        hydro_hold_minutes: number;
+      } | null;
+      variant?: {
+        id: string;
+        material_grade: string;
+        in_code: string | null;
+        raw_code: string | null;
+        flange_standard: string | null;
+        job_work_rate_inr: number;
+      } | null;
+    })[],
+    balancesByLine,
+    inwardBatches: (inwardBatches ?? []) as {
+      id: string;
+      po_line_item_id: string;
+      inward_challan_no: string;
+      inward_challan_date: string;
+      received_date: string;
+      received_qty: number;
+      ksb_batch_ref: string | null;
+      jsons_dc_no: string | null;
+    }[],
+    pieces: (pieces ?? []) as unknown as CastingPieceRow[],
+    reports: poReports,
+    hydroCerts: poHydro,
+    lptCerts: poLpt,
+    challans: poChallans,
+    invoices: poInvoices,
+  };
+}
