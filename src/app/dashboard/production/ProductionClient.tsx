@@ -11,6 +11,7 @@ import type {
   CastingPieceRow,
   ComponentParamRow,
   InspectionReportRow,
+  PoOption,
 } from "@/lib/dal/operations";
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
@@ -31,12 +32,14 @@ export function ProductionClient({
   inpirReports,
   customers,
   paramsByComponent,
+  poOptions,
   source,
 }: {
   pieces: CastingPieceRow[];
   inpirReports: InspectionReportRow[];
   customers: Customer[];
   paramsByComponent: Record<string, ComponentParamRow[]>;
+  poOptions: PoOption[];
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
@@ -45,6 +48,9 @@ export function ProductionClient({
   const [track, setTrack] = useState<CustomerTrack>(
     initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
   );
+  const [selectedPoId, setSelectedPoId] = useState<string>(searchParams.get("po") ?? "");
+  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(searchParams.get("poLine") ?? "");
+  const [challanFilter, setChallanFilter] = useState<string>(searchParams.get("challan") ?? "");
   const [isPending, startTransition] = useTransition();
   const [tab, setTab] = useState<"inpir" | "pieces">("inpir");
   const [printReport, setPrintReport] = useState<InspectionReportRow | null>(null);
@@ -52,8 +58,27 @@ export function ProductionClient({
   const [okMsg, setOkMsg] = useState<string | null>(null);
 
   const trackPieces = pieces.filter((p) => {
-    if (track === "KSB") return p.po_line?.purchase_order?.flow_type === "DIRECT";
-    if (track === "JSONS") return p.po_line?.purchase_order?.flow_type === "FOUNDRY_MEDIATED";
+    if (track === "KSB" && p.po_line?.purchase_order?.flow_type !== "DIRECT") return false;
+    if (track === "JSONS" && p.po_line?.purchase_order?.flow_type !== "FOUNDRY_MEDIATED") return false;
+    if (selectedPoId && p.po_line?.purchase_order?.id !== selectedPoId) return false;
+    if (selectedPoLineId && p.po_line_item_id !== selectedPoLineId) return false;
+    return true;
+  });
+
+  const activePo = poOptions.find((po) => po.id === selectedPoId);
+  const activePoLineIds = new Set((activePo?.lines ?? []).map((l) => l.po_line_item_id));
+  const pieceLineMap = new Map(pieces.map((p) => [p.id, p.po_line_item_id]));
+  const filteredInpirReports = inpirReports.filter((r) => {
+    if (selectedPoId || selectedPoLineId) {
+      const obsLineIds = (r.observations ?? [])
+        .map((o) => pieceLineMap.get(o.casting_piece_id))
+        .filter((id): id is string => Boolean(id));
+      if (selectedPoId && !obsLineIds.some((id) => activePoLineIds.has(id))) return false;
+      if (selectedPoLineId && !obsLineIds.includes(selectedPoLineId)) return false;
+    }
+    if (challanFilter && !(r.challan_no ?? "").toLowerCase().includes(challanFilter.toLowerCase())) {
+      return false;
+    }
     return true;
   });
 
@@ -190,6 +215,13 @@ export function ProductionClient({
           setReportNo(t === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028");
         }}
         activeStep={2}
+        poOptions={poOptions}
+        selectedPoId={selectedPoId}
+        onPoChange={setSelectedPoId}
+        selectedPoLineId={selectedPoLineId}
+        onPoLineChange={setSelectedPoLineId}
+        challanFilter={challanFilter}
+        onChallanFilterChange={setChallanFilter}
       />
 
       <div className="flex flex-wrap gap-2">
@@ -439,13 +471,13 @@ export function ProductionClient({
           <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
             <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <FileText className="h-4 w-4 text-blue-600" />
-              Saved 1st Piece Inspection Reports ({inpirReports.length})
+              Saved 1st Piece Inspection Reports ({filteredInpirReports.length})
             </h3>
-            {inpirReports.length === 0 ? (
-              <div className="text-xs text-slate-500">No 1st Piece reports saved yet.</div>
+            {filteredInpirReports.length === 0 ? (
+              <div className="text-xs text-slate-500">No 1st Piece reports saved for this filter.</div>
             ) : (
               <div className="space-y-2">
-                {inpirReports.map((r) => (
+                {filteredInpirReports.map((r) => (
                   <div
                     key={r.id}
                     className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"

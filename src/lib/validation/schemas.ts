@@ -157,18 +157,7 @@ export const bulkComponentsSchema = z.object({
   items: z.array(componentInputSchema).min(1, "Add at least one component").max(50),
 });
 
-export const purchaseOrderCreateSchema = z.object({
-  flow_type: flowTypeEnum,
-  customer_id: z.string().uuid("Select billing customer / foundry"),
-  end_oem_id: z.string().uuid("Select end OEM plant"),
-  ksb_po_no: z.string().trim().min(3, "PO Number required").max(48),
-  ksb_po_date: z.string().optional().nullable(),
-  foundry_po_ref: z.string().trim().max(80).optional().nullable(),
-  payment_terms: z.string().trim().max(80).optional().nullable(),
-  delivery_terms: z.string().trim().max(80).optional().nullable(),
-  buyer_contact_name: z.string().trim().max(80).optional().nullable(),
-  priority: z.enum(["NORMAL", "P1", "P2", "P3", "URGENT"]).default("NORMAL"),
-  financial_year: z.string().trim().min(4).max(9).default("2026-27"),
+export const poLineItemInputSchema = z.object({
   line_item_no: z.string().trim().min(1).max(16).default("00010"),
   component_id: z.string().uuid("Select component"),
   variant_id: z.string().uuid().optional().nullable().or(z.literal("")),
@@ -190,6 +179,31 @@ export const purchaseOrderCreateSchema = z.object({
   flange_standard_override: z.string().trim().max(80).optional().nullable(),
   remarks: z.string().trim().max(500).optional().nullable(),
 });
+
+export const purchaseOrderHeaderSchema = z.object({
+  flow_type: flowTypeEnum,
+  customer_id: z.string().uuid("Select billing customer / foundry"),
+  end_oem_id: z.string().uuid("Select end OEM plant"),
+  ksb_po_no: z.string().trim().min(3, "PO Number required").max(48),
+  ksb_po_date: z.string().optional().nullable(),
+  foundry_po_ref: z.string().trim().max(80).optional().nullable(),
+  payment_terms: z.string().trim().max(80).optional().nullable(),
+  delivery_terms: z.string().trim().max(80).optional().nullable(),
+  buyer_contact_name: z.string().trim().max(80).optional().nullable(),
+  priority: z.enum(["NORMAL", "P1", "P2", "P3", "URGENT"]).default("NORMAL"),
+  financial_year: z.string().trim().min(4).max(9).default("2026-27"),
+  remarks: z.string().trim().max(500).optional().nullable(),
+});
+
+export const purchaseOrderMultiCreateSchema = purchaseOrderHeaderSchema.extend({
+  lines: z.array(poLineItemInputSchema).min(1, "Add at least one component line item"),
+});
+
+export const poLineItemAddSchema = poLineItemInputSchema.extend({
+  purchase_order_id: z.string().uuid("Purchase Order ID required"),
+});
+
+export const purchaseOrderCreateSchema = purchaseOrderHeaderSchema.merge(poLineItemInputSchema);
 
 export const purchaseOrderUpdateSchema = purchaseOrderCreateSchema.extend({
   purchase_order_id: z.string().uuid("Purchase Order ID required"),

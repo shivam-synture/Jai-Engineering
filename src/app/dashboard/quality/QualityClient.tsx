@@ -16,6 +16,7 @@ import type {
   InspectionReportRow,
   InstrumentRow,
   LptCertificateRow,
+  PoOption,
 } from "@/lib/dal/operations";
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
@@ -32,6 +33,7 @@ export function QualityClient({
   instruments,
   customers,
   paramsByComponent,
+  poOptions,
   source,
 }: {
   pieces: CastingPieceRow[];
@@ -41,16 +43,23 @@ export function QualityClient({
   instruments: InstrumentRow[];
   customers: Customer[];
   paramsByComponent: Record<string, ComponentParamRow[]>;
+  poOptions: PoOption[];
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
+  const initialTab = searchParams.get("tab");
   const [track, setTrack] = useState<CustomerTrack>(
     initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
   );
+  const [selectedPoId, setSelectedPoId] = useState<string>(searchParams.get("po") ?? "");
+  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(searchParams.get("poLine") ?? "");
+  const [challanFilter, setChallanFilter] = useState<string>(searchParams.get("challan") ?? "");
   const [isPending, startTransition] = useTransition();
-  const [tab, setTab] = useState<"pdi" | "hydro" | "lpt" | "cal">("pdi");
+  const [tab, setTab] = useState<"pdi" | "hydro" | "lpt" | "cal">(
+    initialTab === "hydro" || initialTab === "lpt" || initialTab === "cal" ? initialTab : "pdi"
+  );
   const [printPdi, setPrintPdi] = useState<InspectionReportRow | null>(null);
   const [printHydro, setPrintHydro] = useState<HydroCertificateRow | null>(null);
   const [printLpt, setPrintLpt] = useState<LptCertificateRow | null>(null);
@@ -58,8 +67,44 @@ export function QualityClient({
   const [okMsg, setOkMsg] = useState<string | null>(null);
 
   const trackPieces = pieces.filter((p) => {
-    if (track === "KSB") return p.po_line?.purchase_order?.flow_type === "DIRECT";
-    if (track === "JSONS") return p.po_line?.purchase_order?.flow_type === "FOUNDRY_MEDIATED";
+    if (track === "KSB" && p.po_line?.purchase_order?.flow_type !== "DIRECT") return false;
+    if (track === "JSONS" && p.po_line?.purchase_order?.flow_type !== "FOUNDRY_MEDIATED") return false;
+    if (selectedPoId && p.po_line?.purchase_order?.id !== selectedPoId) return false;
+    if (selectedPoLineId && p.po_line_item_id !== selectedPoLineId) return false;
+    return true;
+  });
+
+  const activePo = poOptions.find((po) => po.id === selectedPoId);
+  const activePoLineIds = new Set((activePo?.lines ?? []).map((l) => l.po_line_item_id));
+  const pieceLineMap = new Map(pieces.map((p) => [p.id, p.po_line_item_id]));
+  const filteredPdiReports = pdiReports.filter((r) => {
+    if (selectedPoId || selectedPoLineId) {
+      const obsLineIds = (r.observations ?? [])
+        .map((o) => pieceLineMap.get(o.casting_piece_id))
+        .filter((id): id is string => Boolean(id));
+      if (selectedPoId && !obsLineIds.some((id) => activePoLineIds.has(id))) return false;
+      if (selectedPoLineId && !obsLineIds.includes(selectedPoLineId)) return false;
+    }
+    if (challanFilter && !(r.challan_no ?? "").toLowerCase().includes(challanFilter.toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
+  const filteredHydroCerts = hydroCerts.filter((c) => {
+    if (activePo && c.po_no && c.po_no !== activePo.ksb_po_no) return false;
+    if (challanFilter && !(c.challan_no ?? "").toLowerCase().includes(challanFilter.toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
+  const filteredLptCerts = lptCerts.filter((c) => {
+    if (activePo && c.ksb_po_no && c.ksb_po_no !== activePo.ksb_po_no) return false;
+    if (
+      challanFilter &&
+      !(c.our_challan_no ?? "").toLowerCase().includes(challanFilter.toLowerCase())
+    ) {
+      return false;
+    }
     return true;
   });
 
@@ -471,6 +516,21 @@ export function QualityClient({
           }
         }}
         activeStep={tab === "hydro" || tab === "lpt" ? 4 : 3}
+        poOptions={poOptions}
+        selectedPoId={selectedPoId}
+        onPoChange={(poId) => {
+          setSelectedPoId(poId);
+          setPdiPieceIds([]);
+          setHydroPieceIds([]);
+        }}
+        selectedPoLineId={selectedPoLineId}
+        onPoLineChange={(lineId) => {
+          setSelectedPoLineId(lineId);
+          setPdiPieceIds([]);
+          setHydroPieceIds([]);
+        }}
+        challanFilter={challanFilter}
+        onChallanFilterChange={setChallanFilter}
       />
 
       <div className="flex flex-wrap gap-2">
@@ -734,10 +794,10 @@ export function QualityClient({
           <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
             <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <FileCheck2 className="h-4 w-4 text-teal-600" />
-              Saved Pre-Delivery Inspection Reports ({pdiReports.length})
+              Saved Pre-Delivery Inspection Reports ({filteredPdiReports.length})
             </h3>
             <div className="space-y-2">
-              {pdiReports.map((r) => (
+              {filteredPdiReports.map((r) => (
                 <div
                   key={r.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"
@@ -1187,10 +1247,10 @@ export function QualityClient({
           <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
             <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Gauge className="h-4 w-4 text-teal-600" />
-              Issued Hydro Test Certificates ({hydroCerts.length})
+              Issued Hydro Test Certificates ({filteredHydroCerts.length})
             </h3>
             <div className="space-y-2">
-              {hydroCerts.map((c) => (
+              {filteredHydroCerts.map((c) => (
                 <div
                   key={c.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"
@@ -1357,9 +1417,9 @@ export function QualityClient({
 
           <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2">
             <h3 className="text-sm font-bold text-slate-900">
-              Issued LPT Certificates ({lptCerts.length})
+              Issued LPT Certificates ({filteredLptCerts.length})
             </h3>
-            {lptCerts.map((c) => (
+            {filteredLptCerts.map((c) => (
               <div
                 key={c.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"

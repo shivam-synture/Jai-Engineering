@@ -10,7 +10,9 @@ import {
   inspectionReportCreateSchema,
   inwardBatchCreateSchema,
   lptCertificateCreateSchema,
+  poLineItemAddSchema,
   purchaseOrderCreateSchema,
+  purchaseOrderMultiCreateSchema,
   purchaseOrderUpdateSchema,
   taxInvoiceCreateSchema,
 } from "@/lib/validation/schemas";
@@ -40,16 +42,33 @@ export async function createPurchaseOrderAction(
     return { ok: false, error: (e as Error).message };
   }
 
-  const parsed = purchaseOrderCreateSchema.safeParse(payload);
-  if (!parsed.success) {
+  const isMulti =
+    typeof payload === "object" &&
+    payload !== null &&
+    "lines" in payload &&
+    Array.isArray((payload as { lines?: unknown }).lines);
+
+  const multiParsed = isMulti ? purchaseOrderMultiCreateSchema.safeParse(payload) : null;
+  const singleParsed = !isMulti ? purchaseOrderCreateSchema.safeParse(payload) : null;
+
+  if (multiParsed && !multiParsed.success) {
     return {
       ok: false,
       error: "Please fix highlighted Purchase Order fields.",
-      fieldErrors: parsed.error.flatten().fieldErrors,
+      fieldErrors: multiParsed.error.flatten().fieldErrors,
+    };
+  }
+  if (singleParsed && !singleParsed.success) {
+    return {
+      ok: false,
+      error: "Please fix highlighted Purchase Order fields.",
+      fieldErrors: singleParsed.error.flatten().fieldErrors,
     };
   }
 
-  const d = parsed.data;
+  const header = multiParsed ? multiParsed.data : singleParsed!.data;
+  const lines = multiParsed ? multiParsed.data.lines : [singleParsed!.data];
+
   const supabase = await createSupabaseServerClient();
   if (!supabase) return { ok: false, error: "Supabase client unavailable." };
 
@@ -57,18 +76,18 @@ export async function createPurchaseOrderAction(
     .from("purchase_orders")
     .upsert(
       {
-        flow_type: d.flow_type,
-        customer_id: d.customer_id,
-        end_oem_id: d.end_oem_id,
-        ksb_po_no: d.ksb_po_no,
-        ksb_po_date: d.ksb_po_date || null,
-        foundry_po_ref: d.foundry_po_ref || null,
-        payment_terms: d.payment_terms || null,
-        delivery_terms: d.delivery_terms || null,
-        buyer_contact_name: d.buyer_contact_name || null,
-        priority: d.priority,
-        financial_year: d.financial_year,
-        remarks: d.remarks || null,
+        flow_type: header.flow_type,
+        customer_id: header.customer_id,
+        end_oem_id: header.end_oem_id,
+        ksb_po_no: header.ksb_po_no,
+        ksb_po_date: header.ksb_po_date || null,
+        foundry_po_ref: header.foundry_po_ref || null,
+        payment_terms: header.payment_terms || null,
+        delivery_terms: header.delivery_terms || null,
+        buyer_contact_name: header.buyer_contact_name || null,
+        priority: header.priority,
+        financial_year: header.financial_year,
+        remarks: header.remarks || null,
         created_by: actorId,
       },
       { onConflict: "ksb_po_no,customer_id" }
@@ -80,29 +99,31 @@ export async function createPurchaseOrderAction(
     return { ok: false, error: poErr?.message ?? "PO creation failed" };
   }
 
-  const { error: lineErr } = await supabase.from("po_line_items").insert({
+  const lineRows = lines.map((line) => ({
     purchase_order_id: po.id,
-    line_item_no: d.line_item_no,
-    component_id: d.component_id,
-    variant_id: d.variant_id || null,
-    ksb_ordered_qty: d.ksb_ordered_qty,
-    unit_rate_inr: d.unit_rate_inr,
-    ksb_required_month: d.ksb_required_month || null,
-    delivery_date: d.delivery_date || null,
-    production_order_no: d.production_order_no || null,
-    raw_material_code: d.raw_material_code || null,
-    inspection_info: d.inspection_info || null,
-    flange_drg_no: d.flange_drg_no || null,
-    hydro_plan_ref: d.hydro_plan_ref || null,
-    material_wt_kg: d.material_wt_kg ?? null,
-    product_code: d.product_code || null,
-    jsons_po_seq_no: d.jsons_po_seq_no || null,
-    draw_ref_no: d.draw_ref_no || null,
-    ksb_despatch_month: d.ksb_despatch_month || null,
-    flange_confirmed: d.flange_confirmed,
-    flange_standard_override: d.flange_standard_override || null,
-    remarks: d.remarks || null,
-  });
+    line_item_no: line.line_item_no,
+    component_id: line.component_id,
+    variant_id: line.variant_id || null,
+    ksb_ordered_qty: line.ksb_ordered_qty,
+    unit_rate_inr: line.unit_rate_inr,
+    ksb_required_month: line.ksb_required_month || null,
+    delivery_date: line.delivery_date || null,
+    production_order_no: line.production_order_no || null,
+    raw_material_code: line.raw_material_code || null,
+    inspection_info: line.inspection_info || null,
+    flange_drg_no: line.flange_drg_no || null,
+    hydro_plan_ref: line.hydro_plan_ref || null,
+    material_wt_kg: line.material_wt_kg ?? null,
+    product_code: line.product_code || null,
+    jsons_po_seq_no: line.jsons_po_seq_no || null,
+    draw_ref_no: line.draw_ref_no || null,
+    ksb_despatch_month: line.ksb_despatch_month || null,
+    flange_confirmed: line.flange_confirmed,
+    flange_standard_override: line.flange_standard_override || null,
+    remarks: line.remarks || null,
+  }));
+
+  const { error: lineErr } = await supabase.from("po_line_items").insert(lineRows);
 
   if (lineErr) {
     return { ok: false, error: lineErr.message };
@@ -110,6 +131,106 @@ export async function createPurchaseOrderAction(
 
   revalidateAllErpPaths();
   return { ok: true, data: { id: po.id } };
+}
+
+export async function addPoLineItemAction(
+  payload: unknown
+): Promise<ActionResult<{ id: string }>> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: "Supabase not configured." };
+  }
+
+  try {
+    await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "STORE_DISPATCH"]);
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const parsed = poLineItemAddSchema.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: "Please fix highlighted PO Component fields.",
+      fieldErrors: parsed.error.flatten().fieldErrors,
+    };
+  }
+
+  const d = parsed.data;
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const { data: inserted, error } = await supabase
+    .from("po_line_items")
+    .insert({
+      purchase_order_id: d.purchase_order_id,
+      line_item_no: d.line_item_no,
+      component_id: d.component_id,
+      variant_id: d.variant_id || null,
+      ksb_ordered_qty: d.ksb_ordered_qty,
+      unit_rate_inr: d.unit_rate_inr,
+      ksb_required_month: d.ksb_required_month || null,
+      delivery_date: d.delivery_date || null,
+      production_order_no: d.production_order_no || null,
+      raw_material_code: d.raw_material_code || null,
+      inspection_info: d.inspection_info || null,
+      flange_drg_no: d.flange_drg_no || null,
+      hydro_plan_ref: d.hydro_plan_ref || null,
+      material_wt_kg: d.material_wt_kg ?? null,
+      product_code: d.product_code || null,
+      jsons_po_seq_no: d.jsons_po_seq_no || null,
+      draw_ref_no: d.draw_ref_no || null,
+      ksb_despatch_month: d.ksb_despatch_month || null,
+      flange_confirmed: d.flange_confirmed,
+      flange_standard_override: d.flange_standard_override || null,
+      remarks: d.remarks || null,
+    })
+    .select("id")
+    .single();
+
+  if (error || !inserted) {
+    return { ok: false, error: error?.message ?? "Failed to add PO component." };
+  }
+
+  revalidateAllErpPaths();
+  revalidatePath(`/dashboard/orders/${d.purchase_order_id}`);
+  return { ok: true, data: { id: inserted.id } };
+}
+
+export async function deletePoLineItemAction(
+  lineItemId: string,
+  purchaseOrderId: string
+): Promise<ActionResult> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: "Supabase not configured." };
+  }
+
+  try {
+    await requireAuthorizedStaff(["ADMIN", "SUPERVISOR"]);
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const { count } = await supabase
+    .from("inward_batches")
+    .select("id", { count: "exact", head: true })
+    .eq("po_line_item_id", lineItemId);
+
+  if ((count ?? 0) > 0) {
+    return {
+      ok: false,
+      error: "Cannot remove a PO Component that already has inward batches logged.",
+    };
+  }
+
+  const { error } = await supabase.from("po_line_items").delete().eq("id", lineItemId);
+  if (error) return { ok: false, error: error.message };
+
+  revalidateAllErpPaths();
+  revalidatePath(`/dashboard/orders/${purchaseOrderId}`);
+  return { ok: true };
 }
 
 export async function updatePurchaseOrderAction(
