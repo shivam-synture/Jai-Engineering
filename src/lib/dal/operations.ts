@@ -632,6 +632,8 @@ export interface PoOptionLine {
   component_name: string;
   size_label: string;
   base_drawing_no: string;
+  drawing_rev: string | null;
+  inpir_format_code: string | null;
   in_code: string | null;
   material_grade: string | null;
   ksb_ordered_qty: number;
@@ -664,7 +666,7 @@ export async function listPurchaseOrderOptions(): Promise<PoOption[]> {
       end_oem:customers!purchase_orders_end_oem_id_fkey(short_name),
       po_line_items(
         id, line_item_no, component_id, ksb_ordered_qty,
-        component:components(name, size_label, base_drawing_no),
+        component:components(name, size_label, base_drawing_no, drawing_rev, inpir_format_code),
         variant:component_variants(material_grade, in_code)
       )
     `
@@ -688,7 +690,13 @@ export async function listPurchaseOrderOptions(): Promise<PoOption[]> {
         line_item_no: string;
         component_id: string;
         ksb_ordered_qty: number;
-        component?: { name: string; size_label: string; base_drawing_no: string } | null;
+        component?: {
+          name: string;
+          size_label: string;
+          base_drawing_no: string;
+          drawing_rev: string | null;
+          inpir_format_code: string | null;
+        } | null;
         variant?: { material_grade: string; in_code: string | null } | null;
       }[];
     };
@@ -709,6 +717,8 @@ export async function listPurchaseOrderOptions(): Promise<PoOption[]> {
         component_name: l.component?.name ?? "Component",
         size_label: l.component?.size_label ?? "",
         base_drawing_no: l.component?.base_drawing_no ?? "",
+        drawing_rev: l.component?.drawing_rev ?? null,
+        inpir_format_code: l.component?.inpir_format_code ?? null,
         in_code: l.variant?.in_code ?? null,
         material_grade: l.variant?.material_grade ?? null,
         ksb_ordered_qty: l.ksb_ordered_qty,
@@ -812,7 +822,9 @@ export async function getPurchaseOrderWorkspace(poId: string) {
       h.po_no === ksbPoNo ||
       (h.pieces ?? []).some((hp) => hp.piece && pieceIds.has(hp.piece.id))
   );
-  const poLpt = allLpt.filter((l) => l.ksb_po_no === ksbPoNo);
+  const poLpt = allLpt.filter(
+    (l) => l.ksb_po_no === ksbPoNo || (l.ksb_po_no ?? "").startsWith(`${ksbPoNo}/`)
+  );
   const poChallans = allChallans.filter(
     (c) =>
       c.po_no === ksbPoNo ||

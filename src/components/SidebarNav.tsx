@@ -6,10 +6,10 @@ import {
   Building2,
   ClipboardList,
   Cog,
-  Database,
   FileCheck2,
   LayoutDashboard,
   Layers,
+  ListChecks,
   Truck,
 } from "lucide-react";
 
@@ -20,6 +20,7 @@ const NAV_GROUPS = [
       { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
       { href: "/dashboard/customers", label: "Customer Companies", icon: Building2 },
       { href: "/dashboard/components", label: "Product Catalog (PDI)", icon: Layers },
+      { href: "/dashboard/masters", label: "Master Lookups", icon: ListChecks },
     ],
   },
   {

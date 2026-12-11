@@ -233,6 +233,33 @@ export async function deletePoLineItemAction(
   return { ok: true };
 }
 
+export async function deletePurchaseOrderAction(
+  purchaseOrderId: string
+): Promise<ActionResult> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: "Supabase not configured." };
+  }
+
+  try {
+    await requireAuthorizedStaff(["ADMIN", "SUPERVISOR"]);
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const { error } = await supabase.rpc("delete_purchase_order_cascade", {
+    p_po_id: purchaseOrderId,
+  });
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+
+  revalidateAllErpPaths();
+  return { ok: true };
+}
+
 export async function updatePurchaseOrderAction(
   payload: unknown
 ): Promise<ActionResult<{ id: string }>> {
@@ -647,10 +674,12 @@ export async function createHydroCertificateAction(
     return { ok: false, error: "Selected pressure gauge not found." };
   }
   const isGaugeUsable = gauge.status === "ACTIVE" || gauge.status === "DUE_SOON";
-  if (!isGaugeUsable || gauge.cal_due_date < d.test_date) {
+  const calDateSnap = d.gauge_cal_date_snap || gauge.last_cal_date;
+  const dueDateSnap = d.gauge_due_date_snap || gauge.cal_due_date;
+  if (!isGaugeUsable || dueDateSnap < d.test_date) {
     return {
       ok: false,
-      error: `Calibration Gate Blocked: Gauge ${gauge.ident_no} is ${gauge.status} (Due: ${gauge.cal_due_date}).`,
+      error: `Calibration Gate Blocked: Gauge ${gauge.ident_no} is ${gauge.status} (Due: ${dueDateSnap}).`,
     };
   }
 
@@ -668,8 +697,8 @@ export async function createHydroCertificateAction(
       test_pressure_kgcm2: d.test_pressure_kgcm2,
       holding_minutes: d.holding_minutes,
       pressure_gauge_id: gauge.id,
-      gauge_cal_date_snap: gauge.last_cal_date,
-      gauge_due_date_snap: gauge.cal_due_date,
+      gauge_cal_date_snap: calDateSnap,
+      gauge_due_date_snap: dueDateSnap,
       challan_no: d.challan_no || null,
       po_no: d.po_no || null,
       po_qty: d.po_qty ?? d.piece_ids.length,
@@ -752,10 +781,12 @@ export async function updateHydroCertificateAction(
     return { ok: false, error: "Selected pressure gauge not found." };
   }
   const isGaugeUsable = gauge.status === "ACTIVE" || gauge.status === "DUE_SOON";
-  if (!isGaugeUsable || gauge.cal_due_date < d.test_date) {
+  const calDateSnap = d.gauge_cal_date_snap || gauge.last_cal_date;
+  const dueDateSnap = d.gauge_due_date_snap || gauge.cal_due_date;
+  if (!isGaugeUsable || dueDateSnap < d.test_date) {
     return {
       ok: false,
-      error: `Calibration Gate Blocked: Gauge ${gauge.ident_no} is ${gauge.status} (Due: ${gauge.cal_due_date}).`,
+      error: `Calibration Gate Blocked: Gauge ${gauge.ident_no} is ${gauge.status} (Due: ${dueDateSnap}).`,
     };
   }
 
@@ -773,8 +804,8 @@ export async function updateHydroCertificateAction(
       test_pressure_kgcm2: d.test_pressure_kgcm2,
       holding_minutes: d.holding_minutes,
       pressure_gauge_id: gauge.id,
-      gauge_cal_date_snap: gauge.last_cal_date,
-      gauge_due_date_snap: gauge.cal_due_date,
+      gauge_cal_date_snap: calDateSnap,
+      gauge_due_date_snap: dueDateSnap,
       challan_no: d.challan_no || null,
       po_no: d.po_no || null,
       po_qty: d.po_qty ?? d.piece_ids.length,

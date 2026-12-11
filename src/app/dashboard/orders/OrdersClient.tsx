@@ -5,6 +5,7 @@ import { useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   createPurchaseOrderAction,
+  deletePurchaseOrderAction,
   logInwardBatchAction,
   updatePurchaseOrderAction,
 } from "@/lib/actions/operations";
@@ -93,6 +94,7 @@ export function OrdersClient({
     poLineItemId: string;
     purchaseOrderId: string;
   } | null>(null);
+  const [confirmDeletePo, setConfirmDeletePo] = useState(false);
   const [inwardTarget, setInwardTarget] = useState<PoBalanceRow | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [inwardErr, setInwardErr] = useState<string | null>(null);
@@ -305,6 +307,23 @@ export function OrdersClient({
       remarks: detail.remarks ?? po.remarks ?? "",
     });
     setModalOpen(true);
+  }
+
+  function handleDeletePO() {
+    if (!editingPo) return;
+    setErr(null);
+    startTransition(async () => {
+      const res = await deletePurchaseOrderAction(editingPo.purchaseOrderId);
+      if (!res.ok) {
+        setErr(res.error || "Could not delete Purchase Order");
+        setConfirmDeletePo(false);
+        return;
+      }
+      setConfirmDeletePo(false);
+      setModalOpen(false);
+      setEditingPo(null);
+      router.refresh();
+    });
   }
 
   function handleSavePO(e: React.FormEvent) {
@@ -1080,28 +1099,67 @@ export function OrdersClient({
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => {
-                  setModalOpen(false);
-                  setEditingPo(null);
-                }}
-                className="rounded border border-slate-300 px-4 py-2 text-xs font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isPending}
-                className="rounded bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-              >
-                {isPending
-                  ? "Saving..."
-                  : editingPo
-                    ? "Update Purchase Order"
-                    : "Save Purchase Order"}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+              <div>
+                {editingPo &&
+                  (!confirmDeletePo ? (
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => setConfirmDeletePo(true)}
+                      className="inline-flex items-center gap-1.5 rounded border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete PO Completely
+                    </button>
+                  ) : (
+                    <div className="inline-flex items-center gap-2 rounded border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs">
+                      <span className="font-semibold text-rose-800">
+                        Delete PO {form.ksb_po_no} &amp; all linked records?
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={handleDeletePO}
+                        className="rounded bg-rose-600 px-2.5 py-1 font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        {isPending ? "Deleting..." : "Confirm Delete"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => setConfirmDeletePo(false)}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50"
+                      >
+                        No
+                      </button>
+                    </div>
+                  ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeletePo(false);
+                    setModalOpen(false);
+                    setEditingPo(null);
+                  }}
+                  className="rounded border border-slate-300 px-4 py-2 text-xs font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="rounded bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {isPending
+                    ? "Saving..."
+                    : editingPo
+                      ? "Update Purchase Order"
+                      : "Save Purchase Order"}
+                </button>
+              </div>
             </div>
           </form>
         </div>

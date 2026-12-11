@@ -13,6 +13,7 @@ import type {
   InspectionReportRow,
   PoOption,
 } from "@/lib/dal/operations";
+import type { MasterLookupRow } from "@/lib/dal/masters";
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
@@ -33,6 +34,7 @@ export function ProductionClient({
   customers,
   paramsByComponent,
   poOptions,
+  machineOptions = [],
   source,
 }: {
   pieces: CastingPieceRow[];
@@ -40,6 +42,7 @@ export function ProductionClient({
   customers: Customer[];
   paramsByComponent: Record<string, ComponentParamRow[]>;
   poOptions: PoOption[];
+  machineOptions?: MasterLookupRow[];
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
@@ -54,6 +57,8 @@ export function ProductionClient({
   const [isPending, startTransition] = useTransition();
   const [tab, setTab] = useState<"inpir" | "pieces">("inpir");
   const [printReport, setPrintReport] = useState<InspectionReportRow | null>(null);
+  const [printBlank, setPrintBlank] = useState(false);
+  const [blankLineId, setBlankLineId] = useState<string>("");
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
 
@@ -66,6 +71,36 @@ export function ProductionClient({
   });
 
   const activePo = poOptions.find((po) => po.id === selectedPoId);
+  const blankCandidates = (
+    activePo
+      ? activePo.lines.map((l) => ({
+          ...l,
+          poNo: activePo.ksb_po_no,
+          customerName: activePo.end_oem_name || activePo.customer_name,
+          flowType: activePo.flow_type,
+        }))
+      : poOptions
+          .filter((po) => {
+            if (track === "KSB") return po.flow_type === "DIRECT";
+            if (track === "JSONS") return po.flow_type === "FOUNDRY_MEDIATED";
+            return true;
+          })
+          .flatMap((po) =>
+            po.lines.map((l) => ({
+              ...l,
+              poNo: po.ksb_po_no,
+              customerName: po.end_oem_name || po.customer_name,
+              flowType: po.flow_type,
+            }))
+          )
+  );
+  const selectedBlankLine =
+    blankCandidates.find((l) => l.po_line_item_id === (blankLineId || selectedPoLineId)) ??
+    blankCandidates[0] ??
+    null;
+  const blankParams = selectedBlankLine
+    ? paramsByComponent[selectedBlankLine.component_id] ?? []
+    : [];
   const activePoLineIds = new Set((activePo?.lines ?? []).map((l) => l.po_line_item_id));
   const pieceLineMap = new Map(pieces.map((p) => [p.id, p.po_line_item_id]));
   const filteredInpirReports = inpirReports.filter((r) => {
@@ -228,22 +263,20 @@ export function ProductionClient({
         <button
           type="button"
           onClick={() => setTab("inpir")}
-          className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
-            tab === "inpir"
-              ? "bg-slate-900 text-white border-slate-900"
-              : "bg-white text-slate-700 border-slate-300"
-          }`}
+          className={`rounded-md px-3 py-1.5 text-xs font-medium border ${tab === "inpir"
+            ? "bg-slate-900 text-white border-slate-900"
+            : "bg-white text-slate-700 border-slate-300"
+            }`}
         >
           1st Piece Inspection ({track === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028"})
         </button>
         <button
           type="button"
           onClick={() => setTab("pieces")}
-          className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
-            tab === "pieces"
-              ? "bg-slate-900 text-white border-slate-900"
-              : "bg-white text-slate-700 border-slate-300"
-          }`}
+          className={`rounded-md px-3 py-1.5 text-xs font-medium border ${tab === "pieces"
+            ? "bg-slate-900 text-white border-slate-900"
+            : "bg-white text-slate-700 border-slate-300"
+            }`}
         >
           Shop-Floor Piece Status ({trackPieces.length})
         </button>
@@ -251,6 +284,42 @@ export function ProductionClient({
 
       {tab === "inpir" ? (
         <div className="space-y-5">
+          {/* Blank Worker Copy Module (for any Component in the PO) */}
+          {blankCandidates.length > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-white p-4 flex flex-wrap items-end justify-between gap-3">
+              <div className="flex-1 min-w-[260px] text-xs">
+                <div className="font-bold text-slate-900 mb-1">
+                  Print / Download Empty 1st Piece Inspection Sheet (Worker Copy)
+                </div>
+                <select
+                  value={selectedBlankLine?.po_line_item_id ?? ""}
+                  onChange={(e) => setBlankLineId(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                >
+                  {blankCandidates.map((ln) => {
+                    const pCount = (paramsByComponent[ln.component_id] ?? []).length;
+                    return (
+                      <option key={ln.po_line_item_id} value={ln.po_line_item_id}>
+                        {!activePo ? `PO ${ln.poNo} · ` : ""}Item {ln.line_item_no}:{" "}
+                        {ln.component_name} ({ln.size_label}) ·{" "}
+                        {ln.material_grade ?? "FG260"} ({pCount} params)
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintBlank(true)}
+                disabled={!selectedBlankLine || blankParams.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print / Save Blank Sheet ({blankParams.length} Params)
+              </button>
+            </div>
+          )}
+
           {activePieces.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
               {source === "preview"
@@ -396,7 +465,7 @@ export function ProductionClient({
                           />
                         </td>
                         <td className="py-1.5 px-2.5">
-                          <input
+                          <select
                             value={obsMap[cp.id]?.machine ?? ""}
                             onChange={(e) =>
                               setObsMap((prev) => ({
@@ -410,9 +479,20 @@ export function ProductionClient({
                                 },
                               }))
                             }
-                            placeholder="VTL 1 / L-4"
-                            className="w-full rounded border border-slate-300 px-2 py-1"
-                          />
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono"
+                          >
+                            <option value="">Select Machine...</option>
+                            {Array.from(
+                              new Set([
+                                ...machineOptions.map((m) => m.code),
+                                ...(obsMap[cp.id]?.machine ? [obsMap[cp.id].machine] : []),
+                              ])
+                            ).map((mc) => (
+                              <option key={mc} value={mc}>
+                                {mc}
+                              </option>
+                            ))}
+                          </select>
                         </td>
                         <td className="py-1.5 px-2.5">
                           <input
@@ -638,6 +718,80 @@ export function ProductionClient({
                       <td className="border border-slate-400 px-2 py-1 text-center">
                         {obs.operator_name ?? ""}
                       </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </PrintFrame>
+
+      {/* Blank Printable Worker Copy (A4) */}
+      <PrintFrame
+        open={printBlank}
+        title={`Blank 1st Piece Inspection Sheet — ${selectedBlankLine?.component_name ?? ""}`}
+        onClose={() => setPrintBlank(false)}
+      >
+        {selectedBlankLine && (
+          <div className="space-y-3 text-xs">
+            <div className="text-center font-bold text-base uppercase tracking-wide">
+              M/S JAI ENGINEERING AND REPAIRING WORKS
+            </div>
+            <div className="flex justify-between items-start border-b border-slate-600 pb-2">
+              <div className="space-y-0.5">
+                <div className="font-bold text-sm">1ST PIECE INSPECTION REPORT</div>
+                <div>Customer name: {selectedBlankLine.customerName}</div>
+                <div>
+                  Item Description: {selectedBlankLine.component_name}{" "}
+                  {selectedBlankLine.size_label}
+                </div>
+                <div>
+                  Drawing no: {selectedBlankLine.base_drawing_no}{" "}
+                  {selectedBlankLine.drawing_rev ?? ""}
+                </div>
+                <div>Total Qty.: {selectedBlankLine.ksb_ordered_qty} NOS</div>
+                <div>Operation Start Date: ________________</div>
+              </div>
+              <div className="text-right font-mono space-y-1">
+                <div className="font-bold">
+                  {selectedBlankLine.inpir_format_code ||
+                    (selectedBlankLine.flowType === "FOUNDRY_MEDIATED"
+                      ? "JAI/INPIR/036"
+                      : "JAI/INPIR/028")}
+                </div>
+                <div>MATL.- {selectedBlankLine.material_grade ?? "FG260 / WCB / CA6NM"}</div>
+              </div>
+            </div>
+
+            <table className="w-full border-collapse border border-slate-600 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100">
+                  <th className="border border-slate-600 px-2 py-1 text-left">Description</th>
+                  <th className="border border-slate-600 px-2 py-1 text-center w-16">Inst.</th>
+                  <th className="border border-slate-600 px-2 py-1 text-center w-28">
+                    Observation
+                  </th>
+                  <th className="border border-slate-600 px-2 py-1 text-center w-24">
+                    Machine No.
+                  </th>
+                  <th className="border border-slate-600 px-2 py-1 text-center w-28">
+                    Operator
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {blankParams
+                  .slice()
+                  .sort((a, b) => a.seq_no - b.seq_no)
+                  .map((cp) => (
+                    <tr key={cp.id}>
+                      <td className="border border-slate-600 px-2 py-1.5">{cp.param_name}</td>
+                      <td className="border border-slate-600 px-2 py-1.5 text-center font-mono">
+                        {cp.instrument_code}
+                      </td>
+                      <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
+                      <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
+                      <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
                     </tr>
                   ))}
               </tbody>

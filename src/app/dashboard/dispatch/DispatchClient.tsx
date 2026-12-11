@@ -401,7 +401,7 @@ export function DispatchClient({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Crack Qty</label>
+                <label className="block font-medium text-slate-700 mb-1">Blow Holes Qty</label>
                 <input
                   type="number"
                   min={0}
@@ -410,6 +410,19 @@ export function DispatchClient({
                     setChForm((p) => ({ ...p, crack_qty: Number(e.target.value) }))
                   }
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Vehicle No. (Optional)
+                </label>
+                <input
+                  value={chForm.vehicle_no}
+                  onChange={(e) =>
+                    setChForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))
+                  }
+                  placeholder="e.g. MH-11-AB-1234"
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono uppercase"
                 />
               </div>
               {chForm.challan_kind === "NON_BILLABLE_RETURN" && (
@@ -720,58 +733,64 @@ export function DispatchClient({
             printChallan.pieces?.length ||
             0;
           return (
-            <div className="space-y-3 text-xs border-2 border-slate-700 p-4">
-              <div className="text-center border-b border-slate-500 pb-2">
-                <div className="text-base font-bold uppercase tracking-wide">
+            <div className="min-h-[272mm] flex flex-col justify-between text-xs border-2 border-slate-700 p-4">
+              <div className="space-y-3">
+              <div className="text-center border-b border-slate-600 pb-2">
+                <div className="text-lg font-bold uppercase tracking-wide">
                   JAI ENGINEERING &amp; REPAIRING WORKS
                 </div>
                 <div className="text-[11px]">
-                  Works Add: Gat No.505, A/p: Palashi, Tal. Khandala, Dist. Satara - 412 801
+                  Works Add : Gat No.505, A/p : Palashi, Tal. Khandala, Dist. Satara - 412 801
                 </div>
                 <div className="text-[11px]">
-                  Email: jaiengineering123@rediffmail.com · Mob: 9082965176 / 9226784256
+                  Email : jaiengineering123@rediffmail.com &nbsp;·&nbsp; Mob.: 9082965176 / 9226784256
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 border border-slate-500 text-[11px]">
-                <div className="p-2 border-r border-slate-500">
+              <div className="grid grid-cols-2 border border-slate-600 text-[11px]">
+                <div className="p-2.5 border-r border-slate-600 space-y-0.5">
                   <div className="font-semibold">To, M/s. {printChallan.consignee?.company_name}</div>
                   <div>{printChallan.consignee?.address_line1}</div>
                   <div>
                     {printChallan.consignee?.city} {printChallan.consignee?.pincode}
                   </div>
                 </div>
-                <div className="p-2 space-y-1">
-                  <div className="font-bold text-sm">
+                <div className="p-2.5 space-y-1">
+                  <div className="font-bold text-sm text-center border-b border-slate-400 pb-1">
                     Delivery Challan{" "}
                     {printChallan.challan_kind === "NON_BILLABLE_RETURN"
                       ? "(NON-BILLABLE)"
                       : ""}
                   </div>
-                  <div>
-                    Challan No.: <strong className="font-mono">{printChallan.challan_no}</strong>{" "}
-                    · Date: <strong>{printChallan.challan_date}</strong>
+                  <div className="flex justify-between">
+                    <span>Challan No.: <strong className="font-mono">{printChallan.challan_no}</strong></span>
+                    <span>Date: <strong>{printChallan.challan_date}</strong></span>
                   </div>
-                  <div>
-                    P.O.No.: <strong className="font-mono">{printChallan.po_no ?? "—"}</strong>{" "}
-                    · Date: <strong>{printChallan.po_date ?? "—"}</strong>
+                  <div className="flex justify-between">
+                    <span>P.O.No.: <strong className="font-mono">{printChallan.po_no ?? "—"}</strong></span>
+                    <span>Date: <strong>{printChallan.po_date ?? "—"}</strong></span>
                   </div>
+                  {printChallan.vehicle_no && (
+                    <div>
+                      Vehicle No.: <strong className="font-mono">{printChallan.vehicle_no}</strong>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <table className="w-full border-collapse border border-slate-500 text-xs">
+              <table className="w-full border-collapse border border-slate-600 text-xs">
                 <thead>
                   <tr className="bg-slate-100">
-                    <th className="border border-slate-500 p-2 w-14">Sr. No.</th>
-                    <th className="border border-slate-500 p-2 text-left">Description</th>
-                    <th className="border border-slate-500 p-2 w-24 text-center">Quantity</th>
+                    <th className="border border-slate-600 p-2 w-14">Sr. No.</th>
+                    <th className="border border-slate-600 p-2 text-left">Description</th>
+                    <th className="border border-slate-600 p-2 w-28 text-center">Quantity</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr>
-                    <td className="border border-slate-500 p-2 text-center align-top">1</td>
-                    <td className="border border-slate-500 p-3 space-y-1.5 min-h-[160px]">
-                      <div className="font-semibold">
+                  <tr className="h-[155mm]">
+                    <td className="border border-slate-600 p-2.5 text-center align-top">1</td>
+                    <td className="border border-slate-600 p-3 space-y-2 align-top">
+                      <div className="font-semibold text-sm">
                         {comp?.name} {comp?.size_label} ({varnt?.material_grade ?? "FG260"})
                       </div>
                       <div className="font-mono">
@@ -786,7 +805,7 @@ export function DispatchClient({
                         <div className="font-mono">PC - {printChallan.product_code}</div>
                       )}
                       {printChallan.jsons_po_no && (
-                        <div className="font-mono text-[11px]">
+                        <div className="font-mono text-[11px] space-y-0.5">
                           <div>KSB P.O. - {printChallan.po_no ?? "—"}</div>
                           <div>Jsons P.O. - {printChallan.jsons_po_no}</div>
                         </div>
@@ -800,7 +819,7 @@ export function DispatchClient({
                         </div>
                       )}
                       {printChallan.challan_kind === "JOB_WORK_REGULAR" ? (
-                        <div className="pt-2 space-y-0.5 font-mono">
+                        <div className="pt-3 space-y-0.5 font-mono">
                           <div>OK - {printChallan.ok_qty ?? totalQty} NOS</div>
                           {(printChallan.crack_qty ?? 0) > 0 && (
                             <div>Crack - {printChallan.crack_qty} NOS</div>
@@ -811,20 +830,24 @@ export function DispatchClient({
                         <div className="pt-2 font-medium">Note: {printChallan.remarks}</div>
                       )}
                     </td>
-                    <td className="border border-slate-500 p-2 text-center align-top font-bold">
+                    <td className="border border-slate-600 p-2.5 text-center align-top font-bold">
                       {totalQty} NOS
                     </td>
                   </tr>
                   <tr>
-                    <td colSpan={2} className="border border-slate-500 p-2 text-right font-bold">
-                      GST No.: 27AAPFJ7138K1ZQ &nbsp;&nbsp;&nbsp; TOTAL
+                    <td colSpan={2} className="border border-slate-600 p-2 font-bold text-left">
+                      <div className="flex justify-between items-center">
+                        <span>GST No.: 27AAPFJ7138K1ZQ</span>
+                        <span>TOTAL</span>
+                      </div>
                     </td>
-                    <td className="border border-slate-500 p-2 text-center font-bold">
+                    <td className="border border-slate-600 p-2 text-center font-bold">
                       {totalQty} NOS
                     </td>
                   </tr>
                 </tbody>
               </table>
+              </div>
 
               <div className="flex justify-between pt-8 text-[11px] font-semibold">
                 <div>Receiver&apos;s Signature</div>
@@ -842,31 +865,32 @@ export function DispatchClient({
         onClose={() => setPrintInvoice(null)}
       >
         {printInvoice && (
-          <div className="space-y-3 text-xs">
-            <div className="text-center border-b border-slate-400 pb-2">
-              <div className="text-base font-bold uppercase">
+          <div className="min-h-[272mm] flex flex-col space-y-3 text-xs">
+            <div className="text-center pb-2">
+              <div className="text-lg font-bold uppercase tracking-wide">
                 JAI ENGINEERING &amp; REPAIRING WORKS
               </div>
               <div className="text-[11px]">
-                Gat No.505, A/P - Palshi, Shirwal, Tal. Khandala, Dist. Satara - 412801
+                Gat No.505, A/P - Palshi, Shirwal, Tal. Khandala, Dist. Satara - 412801.
               </div>
               <div className="text-[11px]">
-                Email: jaiengineering123@rediffmail.com · Mob: 9226784256 / 9082965176 · GST No.: 27AAPFJ7138K1ZQ
+                jaiengineering123@rediffmail.com &nbsp;·&nbsp; 9226784256 / 9082965176
               </div>
+              <div className="text-[11px] font-semibold">GST No.: 27AAPFJ7138K1ZQ</div>
             </div>
 
-            <div className="border border-slate-500">
-              <div className="text-center font-bold border-b border-slate-500 py-1 bg-slate-100">
+            <div className="flex-1 flex flex-col border border-slate-600">
+              <div className="text-center font-bold border-b border-slate-600 py-1 bg-slate-100">
                 TAX INVOICE
               </div>
-              <div className="grid grid-cols-2 border-b border-slate-500 text-[11px]">
-                <div className="p-2 border-r border-slate-500 font-semibold">
+              <div className="grid grid-cols-2 border-b border-slate-600 text-[11px]">
+                <div className="p-2 border-r border-slate-600 font-semibold">
                   GST NO:- 27AAPFJ7138K1ZQ
                 </div>
                 <div className="p-2 font-semibold">PAN NO:- AAPFJ7138K</div>
               </div>
-              <div className="grid grid-cols-2 border-b border-slate-500 text-[11px]">
-                <div className="p-2 border-r border-slate-500 space-y-0.5">
+              <div className="grid grid-cols-2 border-b border-slate-600 text-[11px]">
+                <div className="p-2.5 border-r border-slate-600 space-y-0.5">
                   <div className="font-bold">SOLD TO PARTY</div>
                   <div className="font-semibold">M/s :- {printInvoice.customer?.company_name}</div>
                   <div>{printInvoice.customer?.address_line1}</div>
@@ -875,56 +899,56 @@ export function DispatchClient({
                   </div>
                   <div>GST NO:- {printInvoice.customer?.gstin ?? "—"}</div>
                 </div>
-                <div className="p-2 space-y-1">
-                  <div>
-                    INVOICE NO:- <strong className="font-mono">{printInvoice.invoice_no}</strong>{" "}
-                    · DATE:- {printInvoice.invoice_date}
+                <div className="p-2.5 space-y-1">
+                  <div className="flex justify-between">
+                    <span>INVOICE NO :- <strong className="font-mono">{printInvoice.invoice_no}</strong></span>
+                    <span>DATE :- {printInvoice.invoice_date}</span>
                   </div>
-                  <div>
-                    CHALLAN NO:- <strong className="font-mono">{printInvoice.challan?.challan_no}</strong>{" "}
-                    · DATE:- {printInvoice.challan?.challan_date}
+                  <div className="flex justify-between">
+                    <span>CHALLAN NO :- <strong className="font-mono">{printInvoice.challan?.challan_no}</strong></span>
+                    <span>DATE :- {printInvoice.challan?.challan_date}</span>
                   </div>
-                  <div>
-                    PO NO:- <strong className="font-mono">{printInvoice.po_no ?? "—"}</strong>{" "}
-                    · DATE:- {printInvoice.po_date ?? "—"}
+                  <div className="flex justify-between">
+                    <span>PO NO :- <strong className="font-mono">{printInvoice.po_no ?? "—"}</strong></span>
+                    <span>DATE :- {printInvoice.po_date ?? "—"}</span>
                   </div>
                   {printInvoice.ksb_po_no && (
                     <div>
-                      KSB PO:- <strong className="font-mono">{printInvoice.ksb_po_no}</strong>
+                      KSB PO :- <strong className="font-mono">{printInvoice.ksb_po_no}</strong>
                     </div>
                   )}
                 </div>
               </div>
 
-              <table className="w-full border-collapse text-[11px]">
+              <table className="w-full border-collapse text-[11px] flex-1">
                 <thead>
-                  <tr className="border-b border-slate-500 bg-slate-50">
-                    <th className="p-1.5 border-r border-slate-500 w-12">SR. NO</th>
-                    <th className="p-1.5 border-r border-slate-500 text-left">
-                      MATERIAL DESCRIPTION
+                  <tr className="border-b border-slate-600 bg-slate-50">
+                    <th className="p-1.5 border-r border-slate-600 w-12">SR. NO</th>
+                    <th className="p-1.5 border-r border-slate-600 text-left">
+                      MATERIAL DISCRIPTION
                     </th>
-                    <th className="p-1.5 border-r border-slate-500 w-20">HSN CODE</th>
-                    <th className="p-1.5 border-r border-slate-500 w-16 text-right">QUANTITY</th>
-                    <th className="p-1.5 border-r border-slate-500 w-20 text-right">RATE</th>
-                    <th className="p-1.5 w-24 text-right">AMOUNT</th>
+                    <th className="p-1.5 border-r border-slate-600 w-20">HSN CODE</th>
+                    <th className="p-1.5 border-r border-slate-600 w-20 text-right">QUANTITY</th>
+                    <th className="p-1.5 border-r border-slate-600 w-24 text-right">RATE</th>
+                    <th className="p-1.5 w-28 text-right">AMOUNT</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr className="border-b border-slate-500">
-                    <td className="p-2 border-r border-slate-500 text-center align-top">1</td>
-                    <td className="p-2 border-r border-slate-500 whitespace-pre-line min-h-[120px]">
+                  <tr className="border-b border-slate-600 h-[125mm]">
+                    <td className="p-2.5 border-r border-slate-600 text-center align-top">1</td>
+                    <td className="p-2.5 border-r border-slate-600 whitespace-pre-line align-top">
                       {printInvoice.material_description}
                     </td>
-                    <td className="p-2 border-r border-slate-500 text-center align-top font-mono">
-                      {printInvoice.hsn_code || "—"}
+                    <td className="p-2.5 border-r border-slate-600 text-center align-top font-mono">
+                      {printInvoice.hsn_code || ""}
                     </td>
-                    <td className="p-2 border-r border-slate-500 text-right align-top num">
+                    <td className="p-2.5 border-r border-slate-600 text-right align-top num">
                       {printInvoice.quantity}
                     </td>
-                    <td className="p-2 border-r border-slate-500 text-right align-top num">
+                    <td className="p-2.5 border-r border-slate-600 text-right align-top num">
                       {Number(printInvoice.rate_inr).toFixed(2)}
                     </td>
-                    <td className="p-2 text-right align-top num font-semibold">
+                    <td className="p-2.5 text-right align-top num font-semibold">
                       {Number(printInvoice.taxable_amount_inr).toFixed(2)}
                     </td>
                   </tr>

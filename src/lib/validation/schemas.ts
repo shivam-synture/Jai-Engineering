@@ -97,7 +97,15 @@ export const componentParamInputSchema = z.object({
   seq_no: z.coerce.number().int().min(1).default(1),
   param_name: z.string().trim().min(1, "Parameter specification required").max(200),
   feature_group: paramFeatureGroupEnum.default("TURNING_BORE_OD"),
-  nominal_value: z.coerce.number().optional().nullable(),
+  nominal_value: z.preprocess(
+    (v) =>
+      v === "" || v === null || v === undefined
+        ? null
+        : typeof v === "string" && Number.isNaN(Number(v))
+          ? null
+          : v,
+    z.coerce.number().optional().nullable()
+  ),
   tol_plus: z.coerce.number().optional().nullable(),
   tol_minus: z.coerce.number().optional().nullable(),
   fit_class: z.string().trim().max(24).optional().nullable(),
@@ -269,6 +277,8 @@ export const hydroCertificateCreateSchema = z.object({
   test_pressure_kgcm2: z.coerce.number().positive("Test pressure must be > 0"),
   holding_minutes: z.coerce.number().int().min(1).default(30),
   pressure_gauge_id: z.string().uuid("Select calibrated pressure gauge"),
+  gauge_cal_date_snap: z.string().optional().nullable(),
+  gauge_due_date_snap: z.string().optional().nullable(),
   challan_no: z.string().trim().max(32).optional().nullable(),
   po_no: z.string().trim().max(48).optional().nullable(),
   po_qty: z.coerce.number().int().min(1).optional().nullable(),
@@ -356,4 +366,18 @@ export const lptCertificateCreateSchema = z.object({
   examination_area: z.string().trim().max(80).default("Machined Surface"),
   ndt_level2_cert_ref: z.string().trim().max(80).default("SVTECPL/NDT/01115"),
   pieces_json: z.array(lptPieceRowSchema).min(1, "Add at least one piece row"),
+});
+
+export const masterLookupInputSchema = z.object({
+  category: z
+    .string()
+    .trim()
+    .min(2, "Category required")
+    .max(40)
+    .transform((v) => v.toUpperCase().replace(/\s+/g, "_")),
+  code: z.string().trim().min(1, "Code / Value required").max(64),
+  label: z.string().trim().min(1, "Display Label required").max(180),
+  details: z.string().trim().max(500).optional().nullable(),
+  sort_order: z.coerce.number().int().min(0).max(9999).default(100),
+  is_active: z.boolean().default(true),
 });

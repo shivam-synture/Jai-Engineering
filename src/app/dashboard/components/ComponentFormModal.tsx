@@ -13,6 +13,7 @@ import type {
   ParamFeatureGroup,
   StageExecutionType,
 } from "@/types/erp";
+import type { MasterLookupRow } from "@/lib/dal/masters";
 import { CheckCircle2, Layers, Plus, Trash2, X } from "lucide-react";
 
 interface VariantDraft {
@@ -73,6 +74,7 @@ export function ComponentFormModal({
   initialComponent,
   categories,
   customers,
+  flangeStandards = [],
   source,
   onClose,
 }: {
@@ -80,6 +82,7 @@ export function ComponentFormModal({
   initialComponent: ComponentRecord | null;
   categories: ComponentCategory[];
   customers: Customer[];
+  flangeStandards?: MasterLookupRow[];
   source: "supabase" | "preview";
   onClose: () => void;
 }) {
@@ -88,6 +91,7 @@ export function ComponentFormModal({
   const [tab, setTab] = useState<"specs" | "variants" | "execution" | "params">("specs");
   const [err, setErr] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
+  const [customConnCode, setCustomConnCode] = useState("");
 
   const [form, setForm] = useState({
     catalog_code:
@@ -164,7 +168,7 @@ export function ComponentFormModal({
         seq_no: p.seq_no || idx + 1,
         param_name: p.param_name,
         feature_group: p.feature_group,
-        nominal_value: p.nominal_value != null ? String(p.nominal_value) : "",
+        nominal_value: p.spec_text || (p.nominal_value != null ? String(p.nominal_value) : ""),
         tol_plus: p.tol_plus != null ? String(p.tol_plus) : "",
         tol_minus: p.tol_minus != null ? String(p.tol_minus) : "",
         fit_class: p.fit_class ?? "",
@@ -198,6 +202,21 @@ export function ComponentFormModal({
       return trimmed === "" ? null : Number(trimmed);
     };
 
+    const parseNominalInput = (raw: string): { nominal_value: number | null; spec_text: string | null } => {
+      const trimmed = raw.trim();
+      if (!trimmed) return { nominal_value: null, spec_text: null };
+      if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) {
+        return { nominal_value: Number(trimmed), spec_text: null };
+      }
+      // For specs like "25 +0.1 -0.1", "125 j6 (+0.014/-0.011)", "210 H6 (+0.029)", "10.2 (+0.1)", "8 nos", "(0.03)"
+      const hasNonNumericUnit = /\bnos\b/i.test(trimmed);
+      const leadingNum = !hasNonNumericUnit ? trimmed.match(/^(\d+(?:\.\d+)?)\b/) : null;
+      return {
+        nominal_value: leadingNum ? Number(leadingNum[1]) : null,
+        spec_text: trimmed,
+      };
+    };
+
     const payload = {
       ...form,
       applicable_sizes: form.applicable_sizes_text
@@ -211,13 +230,17 @@ export function ComponentFormModal({
         hydro_pressure_kgcm2: toNumOrNull(v.hydro_pressure_kgcm2),
         job_work_rate_inr: Number(v.job_work_rate_inr || 0),
       })),
-      inspection_params: params.map((p, i) => ({
-        ...p,
-        seq_no: i + 1,
-        nominal_value: toNumOrNull(p.nominal_value),
-        tol_plus: toNumOrNull(p.tol_plus),
-        tol_minus: toNumOrNull(p.tol_minus),
-      })),
+      inspection_params: params.map((p, i) => {
+        const parsedNom = parseNominalInput(p.nominal_value);
+        return {
+          ...p,
+          seq_no: i + 1,
+          nominal_value: parsedNom.nominal_value,
+          spec_text: parsedNom.spec_text ?? (p.spec_text?.trim() || null),
+          tol_plus: toNumOrNull(p.tol_plus),
+          tol_minus: toNumOrNull(p.tol_minus),
+        };
+      }),
     };
 
     startTransition(async () => {
@@ -423,16 +446,6 @@ export function ComponentFormModal({
                     className="w-full rounded border border-slate-300 px-3 py-1.5 text-sm font-mono"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">PDI Format Code *</label>
-                  <input
-                    required
-                    value={form.pdi_format_code}
-                    onChange={(e) => setForm({ ...form, pdi_format_code: e.target.value.toUpperCase() })}
-                    placeholder="JAI/IR/021"
-                    className="w-full rounded border border-slate-300 px-3 py-1.5 text-sm font-mono"
-                  />
-                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -576,16 +589,27 @@ export function ComponentFormModal({
                     </div>
                     <div className="col-span-2">
                       <label className="block text-[10px] font-semibold text-slate-500">Flange Standard</label>
-                      <input
+                      <select
                         value={v.flange_standard}
                         onChange={(e) => {
                           const next = [...variants];
                           next[i].flange_standard = e.target.value;
                           setVariants(next);
                         }}
-                        placeholder="ASME B16.5 CLASS 150 RF"
                         className="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white"
-                      />
+                      >
+                        <option value="">Select Flange Standard...</option>
+                        {Array.from(
+                          new Set([
+                            ...flangeStandards.map((f) => f.code),
+                            ...(v.flange_standard ? [v.flange_standard] : []),
+                          ])
+                        ).map((std) => (
+                          <option key={std} value={std}>
+                            {std}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label className="block text-[10px] font-semibold text-slate-500">Hydro kg/cm²</label>
@@ -768,8 +792,8 @@ export function ComponentFormModal({
 
                 <div>
                   <div className="text-[11px] text-slate-600 mb-1.5">Connection Drilling Codes (Volute)</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {CONN_OPTIONS.map((opt) => {
+                  <div className="flex flex-wrap gap-1.5 items-center">
+                    {Array.from(new Set([...CONN_OPTIONS, ...form.connection_drilling_opts])).map((opt) => {
                       const active = form.connection_drilling_opts.includes(opt);
                       return (
                         <button
@@ -785,6 +809,46 @@ export function ComponentFormModal({
                         </button>
                       );
                     })}
+                    <div className="inline-flex items-center gap-1 ml-1">
+                      <input
+                        type="text"
+                        value={customConnCode}
+                        onChange={(e) => setCustomConnCode(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            const code = customConnCode.trim().toUpperCase();
+                            if (!code) return;
+                            setForm((prev) => ({
+                              ...prev,
+                              connection_drilling_opts: prev.connection_drilling_opts.includes(code)
+                                ? prev.connection_drilling_opts
+                                : [...prev.connection_drilling_opts, code],
+                            }));
+                            setCustomConnCode("");
+                          }
+                        }}
+                        placeholder="Add code (e.g. A+C)"
+                        className="w-32 rounded border border-slate-300 px-2 py-1 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const code = customConnCode.trim().toUpperCase();
+                          if (!code) return;
+                          setForm((prev) => ({
+                            ...prev,
+                            connection_drilling_opts: prev.connection_drilling_opts.includes(code)
+                              ? prev.connection_drilling_opts
+                              : [...prev.connection_drilling_opts, code],
+                          }));
+                          setCustomConnCode("");
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100"
+                      >
+                        <Plus className="h-3 w-3" /> Add
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -837,14 +901,14 @@ export function ComponentFormModal({
                       <div className="col-span-1 text-xs font-mono text-slate-500 text-center">#{idx + 1}</div>
                       <input
                         required
-                        placeholder="e.g. ID 335H6 (0/+0.036)"
+                        placeholder="e.g. Step Dia / OD / Depth"
                         value={p.param_name}
                         onChange={(e) => {
                           const next = [...params];
                           next[idx].param_name = e.target.value;
                           setParams(next);
                         }}
-                        className="col-span-4 rounded border border-slate-300 px-2 py-1 text-xs bg-white"
+                        className="col-span-3 rounded border border-slate-300 px-2 py-1 text-xs bg-white"
                       />
                       <select
                         value={p.feature_group}
@@ -864,14 +928,14 @@ export function ComponentFormModal({
                         <option value="VISUAL_NDT">Visual / NDT</option>
                       </select>
                       <input
-                        placeholder="Nominal"
+                        placeholder="e.g. 25 +0.1 -0.1 / 8 nos"
                         value={p.nominal_value}
                         onChange={(e) => {
                           const next = [...params];
                           next[idx].nominal_value = e.target.value;
                           setParams(next);
                         }}
-                        className="col-span-1 rounded border border-slate-300 px-2 py-1 text-xs bg-white num"
+                        className="col-span-2 rounded border border-slate-300 px-2 py-1 text-xs bg-white font-mono"
                       />
                       <select
                         value={p.instrument_code}

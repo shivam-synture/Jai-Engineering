@@ -7,20 +7,27 @@ import {
   listPurchaseOrderOptions,
 } from "@/lib/dal/operations";
 import { listCustomers } from "@/lib/dal/customers";
+import { listMasterLookups } from "@/lib/dal/masters";
 import { ProductionClient } from "./ProductionClient";
 
 async function ProductionContent() {
   await connection();
-  const [ops, reports, custRes, poOptions] = await Promise.all([
+  const [ops, reports, custRes, poOptions, machineRes] = await Promise.all([
     getOperationalSummary(),
     listInspectionReports(),
     listCustomers(),
     listPurchaseOrderOptions(),
+    listMasterLookups({ category: "MACHINE", activeOnly: true }),
   ]);
 
-  const compIds = ops.pieces
-    .map((p) => p.po_line?.component?.id)
-    .filter((id): id is string => Boolean(id));
+  const compIds = Array.from(
+    new Set([
+      ...ops.pieces
+        .map((p) => p.po_line?.component?.id)
+        .filter((id): id is string => Boolean(id)),
+      ...poOptions.flatMap((po) => po.lines.map((l) => l.component_id)),
+    ])
+  );
   const paramsByComponent = await listComponentParamsByIds(compIds);
 
   return (
@@ -30,6 +37,7 @@ async function ProductionContent() {
       customers={custRes.customers}
       paramsByComponent={paramsByComponent}
       poOptions={poOptions}
+      machineOptions={machineRes.items}
       source={ops.source}
     />
   );
