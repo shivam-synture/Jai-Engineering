@@ -384,6 +384,7 @@ export async function logInwardBatchAction(
       goods_value_inr: d.goods_value_inr ?? null,
       nature_of_processing: d.nature_of_processing || null,
       expected_duration_days: d.expected_duration_days ?? 365,
+      register_meta: d.register_meta ?? {},
       entered_by: actorId,
     })
     .select("id")

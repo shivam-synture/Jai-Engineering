@@ -10,6 +10,7 @@ import {
 } from "@/lib/actions/operations";
 import type {
   CastingPieceRow,
+  ComponentParamRow,
   DeliveryChallanRow,
   HydroCertificateRow,
   InspectionReportRow,
@@ -20,6 +21,11 @@ import type {
 } from "@/lib/dal/operations";
 import type { ComponentRecord } from "@/types/erp";
 import { ComponentCombobox } from "@/components/ComponentCombobox";
+import {
+  buildInitialRegisterMeta,
+  InwardRegisterFields,
+  type InwardRegisterMeta,
+} from "@/components/InwardRegisterFields";
 import {
   ArrowLeft,
   ArrowRight,
@@ -94,6 +100,7 @@ export function PoWorkspaceClient({
   challans,
   invoices,
   catalogComponents,
+  paramsByComponent = {},
 }: {
   po: PoHeader;
   lineItems: EnrichedLineItem[];
@@ -106,6 +113,7 @@ export function PoWorkspaceClient({
   challans: DeliveryChallanRow[];
   invoices: TaxInvoiceRow[];
   catalogComponents: ComponentRecord[];
+  paramsByComponent?: Record<string, ComponentParamRow[]>;
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -123,7 +131,7 @@ export function PoWorkspaceClient({
     line_item_no: String((lineItems.length + 1) * 10).padStart(5, "0"),
     component_id: firstComp?.id ?? "",
     variant_id: firstVar?.id ?? "",
-    ksb_ordered_qty: "4",
+    ksb_ordered_qty: "0",
     unit_rate_inr: String(firstVar?.job_work_rate_inr ?? 0),
     production_order_no: "",
     raw_material_code: firstVar?.raw_code ?? "",
@@ -149,12 +157,17 @@ export function PoWorkspaceClient({
   const [pieceDrafts, setPieceDrafts] = useState<
     { jai_serial_no: string; heat_no: string; po_piece_ref: string; jsons_po_seq_ref: string }[]
   >([]);
+  const [registerMeta, setRegisterMeta] = useState<InwardRegisterMeta>(() =>
+    buildInitialRegisterMeta({})
+  );
 
   function buildDrafts(startSr: string, qty: number, heat: string, line: EnrichedLineItem) {
-    const startNum = parseInt(startSr, 10) || 1;
-    const width = Math.max(3, startSr.length);
-    return Array.from({ length: qty }, (_, i) => ({
-      jai_serial_no: String(startNum + i).padStart(width, "0"),
+    const digits = startSr.replace(/\D/g, "");
+    const hasStart = digits.length > 0;
+    const startNum = hasStart ? parseInt(digits, 10) : 0;
+    const width = Math.max(3, digits.length);
+    return Array.from({ length: Math.max(1, Math.min(1000, qty)) }, (_, i) => ({
+      jai_serial_no: hasStart ? String(startNum + i).padStart(width, "0") : "",
       heat_no: heat,
       po_piece_ref: `${po.ksb_po_no}/${line.line_item_no}`,
       jsons_po_seq_ref: line.jsons_po_seq_no ?? "",
@@ -162,11 +175,6 @@ export function PoWorkspaceClient({
   }
 
   function openInwardForLine(line: EnrichedLineItem) {
-    const maxExisting = pieces
-      .map((p) => parseInt(p.jai_serial_no, 10))
-      .filter((n) => !Number.isNaN(n))
-      .reduce((a, b) => Math.max(a, b), 63);
-    const nextSr = String(maxExisting + 1).padStart(3, "0");
     const bal = balMap.get(line.id);
     const remaining = Math.max(1, (line.ksb_ordered_qty ?? 1) - (bal?.qty_received_total ?? 0));
     const qty = remaining;
@@ -177,11 +185,47 @@ export function PoWorkspaceClient({
       received_date: new Date().toISOString().slice(0, 10),
       ksb_batch_ref: "",
       jsons_dc_no: "",
-      start_sr_no: nextSr,
+      start_sr_no: "",
       qty,
       default_heat: "12K26",
     });
-    setPieceDrafts(buildDrafts(nextSr, qty, "12K26", line));
+    setPieceDrafts(buildDrafts("", qty, "12K26", line));
+    setRegisterMeta(
+      buildInitialRegisterMeta({
+        company: po.customer?.short_name,
+        plant: po.end_oem?.short_name,
+        rawCode: line.raw_material_code ?? line.variant?.raw_code,
+        poNo: po.ksb_po_no,
+        poDate: po.ksb_po_date,
+        description: line.component?.name,
+        size: line.component?.size_label,
+        despatchMonth: line.ksb_despatch_month ?? line.ksb_required_month,
+        flangeDetails: line.flange_standard_override ?? line.variant?.flange_standard,
+        drawingNo: line.component?.base_drawing_no,
+        drawingRev: line.component?.drawing_rev,
+        subMachiningDrg: line.component?.execution_drawing_no,
+        connectionDrilling: line.component?.connection_drilling_opts,
+        inCode: line.variant?.in_code,
+        material: line.variant?.material_grade,
+        taperSize: line.component?.stage_taper_spec,
+        noOfHoles: line.component?.stage_drill_holes,
+        drillDist: line.component?.stage_drill_dist_mm,
+        qualityClass: line.variant?.quality_class ?? line.component?.default_quality_class,
+        rate: line.unit_rate_inr,
+        priority: po.priority,
+        requiresWr: line.component?.requires_wr,
+        wrSize: line.component?.wr_size_spec,
+        wrInCode: line.component?.wr_in_code,
+        requiresThrottle: line.component?.requires_throttle,
+        throttleSpec: line.component?.throttle_spec,
+        throttleInCode: line.component?.throttle_in_code,
+        hgNoOfHoles: line.component?.hg_no_of_holes,
+        hgBoreDia: line.component?.hg_bore_dia,
+        deliveryDate: line.delivery_date,
+        params: paramsByComponent[line.component_id] ?? [],
+        remark: line.remarks ?? po.remarks,
+      })
+    );
     setErr(null);
   }
 
@@ -229,6 +273,7 @@ export function PoWorkspaceClient({
         received_date: inwardForm.received_date,
         ksb_batch_ref: inwardForm.ksb_batch_ref || null,
         jsons_dc_no: inwardForm.jsons_dc_no || null,
+        register_meta: registerMeta,
         pieces: pieceDrafts.map((p) => ({
           ...p,
           incoming_crack: false,
@@ -693,7 +738,7 @@ export function PoWorkspaceClient({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveInward}
-            className="w-full max-w-3xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-8 text-xs"
+            className="w-full max-w-5xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-8 text-xs max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-2">
               <div>
@@ -752,7 +797,7 @@ export function PoWorkspaceClient({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Start Sr. No.</label>
+                <label className="block font-medium text-slate-700 mb-1">Starting Sr. No. *</label>
                 <input
                   value={inwardForm.start_sr_no}
                   onChange={(e) => {
@@ -766,6 +811,7 @@ export function PoWorkspaceClient({
                       )
                     );
                   }}
+                  placeholder="Enter start Sr. No. (e.g. 064)"
                   className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
                 />
               </div>
@@ -783,6 +829,8 @@ export function PoWorkspaceClient({
                 />
               </div>
             </div>
+
+            <InwardRegisterFields value={registerMeta} onChange={setRegisterMeta} />
 
             <div className="max-h-56 overflow-y-auto rounded border border-slate-200">
               <table className="w-full text-left border-collapse">

@@ -9,10 +9,20 @@ import {
   logInwardBatchAction,
   updatePurchaseOrderAction,
 } from "@/lib/actions/operations";
-import type { CastingPieceRow, PoBalanceRow, PoLineDetailRow } from "@/lib/dal/operations";
+import type {
+  CastingPieceRow,
+  ComponentParamRow,
+  PoBalanceRow,
+  PoLineDetailRow,
+} from "@/lib/dal/operations";
 import type { ComponentRecord, Customer, ProcurementFlowType } from "@/types/erp";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
 import { ComponentCombobox } from "@/components/ComponentCombobox";
+import {
+  buildInitialRegisterMeta,
+  InwardRegisterFields,
+  type InwardRegisterMeta,
+} from "@/components/InwardRegisterFields";
 import {
   ArrowRight,
   ChevronDown,
@@ -71,6 +81,7 @@ export function OrdersClient({
   pieces,
   customers,
   components,
+  paramsByComponent = {},
   source,
 }: {
   rows: PoBalanceRow[];
@@ -78,6 +89,7 @@ export function OrdersClient({
   pieces: CastingPieceRow[];
   customers: Customer[];
   components: ComponentRecord[];
+  paramsByComponent?: Record<string, ComponentParamRow[]>;
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
@@ -136,10 +148,10 @@ export function OrdersClient({
     const comp = components[0];
     const variant = comp?.variants?.[0];
     return {
-      line_item_no: String((idx + 1) * 10).padStart(5, "0"),
+      line_item_no: idx === 0 ? "0000" : String(idx * 10).padStart(4, "0"),
       component_id: comp?.id ?? "",
       variant_id: variant?.id ?? "",
-      ksb_ordered_qty: "4",
+      ksb_ordered_qty: "0",
       unit_rate_inr: String(variant?.job_work_rate_inr ?? 4285),
       delivery_date: "",
       production_order_no: "",
@@ -167,11 +179,14 @@ export function OrdersClient({
     goods_value_inr: "",
     nature_of_processing: "FINISH MACHINING (AFTER PROOF M/CING)",
     expected_duration_days: "365",
-    start_sr_no: "064",
+    start_sr_no: "",
     qty: 4,
     default_heat: "12K26",
   });
   const [pieceDrafts, setPieceDrafts] = useState<PieceDraft[]>([]);
+  const [registerMeta, setRegisterMeta] = useState<InwardRegisterMeta>(() =>
+    buildInitialRegisterMeta({})
+  );
 
   const filtered = rows.filter((r) => {
     if (track === "KSB") return r.flow_type === "DIRECT";
@@ -187,11 +202,13 @@ export function OrdersClient({
     existingCount: number,
     jsonsDcPrefix?: string
   ) {
-    const startNum = parseInt(startSr.replace(/\D/g, ""), 10) || 1;
-    const padLen = Math.max(3, startSr.replace(/\D/g, "").length);
+    const digits = startSr.replace(/\D/g, "");
+    const hasStart = digits.length > 0;
+    const startNum = hasStart ? parseInt(digits, 10) : 0;
+    const padLen = Math.max(3, digits.length);
     const list: PieceDraft[] = [];
-    for (let i = 0; i < Math.max(1, Math.min(50, qty)); i++) {
-      const sr = String(startNum + i).padStart(padLen, "0");
+    for (let i = 0; i < Math.max(1, Math.min(1000, qty)); i++) {
+      const sr = hasStart ? String(startNum + i).padStart(padLen, "0") : "";
       list.push({
         jai_serial_no: sr,
         heat_no: defaultHeat,
@@ -207,16 +224,57 @@ export function OrdersClient({
   function openInwardModal(row: PoBalanceRow) {
     const existingPieces = pieces.filter((p) => p.po_line_item_id === row.po_line_item_id);
     const defaultQty = Math.max(1, row.ksb_ordered_qty - (row.qty_received_total || 0));
+    const detail = poLineDetails.find((d) => d.id === row.po_line_item_id);
+    const catalogComp = components.find((c) => c.id === detail?.component_id);
+    const comp = detail?.component ?? catalogComp;
     setInwardTarget(row);
     setInwardErr(null);
     setInwardForm((prev) => ({
       ...prev,
       qty: defaultQty,
+      start_sr_no: "",
     }));
+    setRegisterMeta(
+      buildInitialRegisterMeta({
+        company: row.customer_name,
+        plant: row.end_oem_name,
+        rawCode: detail?.raw_material_code ?? detail?.variant?.raw_code,
+        poNo: row.ksb_po_no,
+        poDate: detail?.purchase_order?.ksb_po_date,
+        description: row.component_name,
+        size: row.size_label,
+        despatchMonth: detail?.ksb_despatch_month ?? row.ksb_required_month,
+        flangeDetails:
+          row.flange_standard ?? detail?.flange_standard_override ?? detail?.variant?.flange_standard,
+        drawingNo: row.base_drawing_no,
+        drawingRev: comp?.drawing_rev,
+        subMachiningDrg: comp?.execution_drawing_no,
+        connectionDrilling: comp?.connection_drilling_opts,
+        inCode: row.in_code ?? detail?.variant?.in_code,
+        material: row.material_grade ?? detail?.variant?.material_grade,
+        taperSize: comp?.stage_taper_spec,
+        noOfHoles: comp?.stage_drill_holes,
+        drillDist: comp?.stage_drill_dist_mm,
+        qualityClass: detail?.variant?.quality_class ?? comp?.default_quality_class,
+        rate: row.unit_rate_inr,
+        priority: detail?.purchase_order?.priority,
+        requiresWr: comp?.requires_wr,
+        wrSize: comp?.wr_size_spec,
+        wrInCode: comp?.wr_in_code,
+        requiresThrottle: comp?.requires_throttle,
+        throttleSpec: comp?.throttle_spec,
+        throttleInCode: comp?.throttle_in_code,
+        hgNoOfHoles: comp?.hg_no_of_holes,
+        hgBoreDia: comp?.hg_bore_dia,
+        deliveryDate: detail?.delivery_date,
+        params: detail?.component_id ? paramsByComponent[detail.component_id] : [],
+        remark: detail?.remarks ?? detail?.purchase_order?.remarks,
+      })
+    );
     buildPieceDrafts(
       row.ksb_po_no,
       defaultQty,
-      inwardForm.start_sr_no,
+      "",
       inwardForm.default_heat,
       existingPieces.length,
       row.flow_type === "FOUNDRY_MEDIATED" ? inwardForm.jsons_dc_no : undefined
@@ -237,10 +295,10 @@ export function OrdersClient({
       delivery_terms: "Z02 FREE DELIVERY AT KSB",
       buyer_contact_name: "Abhijeet Shinde",
       priority: "NORMAL",
-      line_item_no: "00010",
+      line_item_no: "0000",
       component_id: components[0]?.id ?? "",
       variant_id: components[0]?.variants?.[0]?.id ?? "",
-      ksb_ordered_qty: "9",
+      ksb_ordered_qty: "0",
       unit_rate_inr: "4285",
       ksb_required_month: "",
       delivery_date: "",
@@ -390,6 +448,7 @@ export function OrdersClient({
         goods_value_inr: inwardForm.goods_value_inr ? Number(inwardForm.goods_value_inr) : null,
         nature_of_processing: inwardForm.nature_of_processing || null,
         expected_duration_days: Number(inwardForm.expected_duration_days) || 365,
+        register_meta: registerMeta,
         pieces: pieceDrafts,
       });
       if (!res.ok) {
@@ -1238,10 +1297,10 @@ export function OrdersClient({
                 <input
                   type="number"
                   min={1}
-                  max={50}
+                  max={1000}
                   value={inwardForm.qty}
                   onChange={(e) => {
-                    const q = Math.max(1, Math.min(50, Number(e.target.value) || 1));
+                    const q = Math.max(1, Math.min(1000, Number(e.target.value) || 1));
                     const existingCount = pieces.filter(
                       (p) => p.po_line_item_id === inwardTarget.po_line_item_id
                     ).length;
@@ -1259,7 +1318,7 @@ export function OrdersClient({
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
-                  Starting Job Sr. No.
+                  Starting Job Sr. No. *
                 </label>
                 <input
                   value={inwardForm.start_sr_no}
@@ -1277,7 +1336,7 @@ export function OrdersClient({
                       existingCount
                     );
                   }}
-                  placeholder="064"
+                  placeholder="Enter start Sr. No. (e.g. 064)"
                   className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
                 />
               </div>
@@ -1350,6 +1409,8 @@ export function OrdersClient({
                 </>
               )}
             </div>
+
+            <InwardRegisterFields value={registerMeta} onChange={setRegisterMeta} />
 
             <div className="rounded border border-slate-200 overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">

@@ -141,8 +141,12 @@ export interface ComponentRecord {
   lpt_procedure: string | null;
   requires_wr: boolean;
   wr_size_spec: string | null;
+  wr_in_code?: string | null;
   requires_throttle: boolean;
   throttle_spec: string | null;
+  throttle_in_code?: string | null;
+  hg_no_of_holes?: number | null;
+  hg_bore_dia?: string | null;
   connection_drilling_opts: string[];
   stage_execution_type: StageExecutionType;
   stage_taper_spec: string | null;

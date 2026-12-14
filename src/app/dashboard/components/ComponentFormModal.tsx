@@ -122,8 +122,13 @@ export function ComponentFormModal({
     lpt_procedure: initialComponent?.lpt_procedure ?? "QN 1110005",
     requires_wr: initialComponent?.requires_wr ?? false,
     wr_size_spec: initialComponent?.wr_size_spec ?? "",
+    wr_in_code: initialComponent?.wr_in_code ?? "",
     requires_throttle: initialComponent?.requires_throttle ?? false,
     throttle_spec: initialComponent?.throttle_spec ?? "",
+    throttle_in_code: initialComponent?.throttle_in_code ?? "",
+    hg_no_of_holes:
+      initialComponent?.hg_no_of_holes != null ? String(initialComponent.hg_no_of_holes) : "",
+    hg_bore_dia: initialComponent?.hg_bore_dia ?? "",
     connection_drilling_opts: initialComponent?.connection_drilling_opts ?? ([] as string[]),
     stage_execution_type: (initialComponent?.stage_execution_type ?? "NONE") as StageExecutionType,
     stage_taper_spec: initialComponent?.stage_taper_spec ?? "",
@@ -225,6 +230,7 @@ export function ComponentFormModal({
         .filter(Boolean),
       stage_drill_holes: toNumOrNull(form.stage_drill_holes),
       stage_drill_dist_mm: toNumOrNull(form.stage_drill_dist_mm),
+      hg_no_of_holes: toNumOrNull(form.hg_no_of_holes),
       variants: variants.map((v) => ({
         ...v,
         hydro_pressure_kgcm2: toNumOrNull(v.hydro_pressure_kgcm2),
@@ -709,12 +715,20 @@ export function ComponentFormModal({
                     Requires Wear Ring (WR) Fitment
                   </label>
                   {form.requires_wr && (
-                    <input
-                      value={form.wr_size_spec}
-                      onChange={(e) => setForm({ ...form, wr_size_spec: e.target.value })}
-                      placeholder="WR Size e.g. 255.1 / 255.2"
-                      className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
-                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        value={form.wr_size_spec}
+                        onChange={(e) => setForm({ ...form, wr_size_spec: e.target.value })}
+                        placeholder="WR Size e.g. 255.1 / 180 X 160 X 15"
+                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={form.wr_in_code}
+                        onChange={(e) => setForm({ ...form, wr_in_code: e.target.value })}
+                        placeholder="WR IN Code e.g. IN140604"
+                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs font-mono"
+                      />
+                    </div>
                   )}
                   <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                     <input
@@ -725,13 +739,47 @@ export function ComponentFormModal({
                     Requires Throttle Bush Fitment
                   </label>
                   {form.requires_throttle && (
-                    <input
-                      value={form.throttle_spec}
-                      onChange={(e) => setForm({ ...form, throttle_spec: e.target.value })}
-                      placeholder="Throttle Bush Spec"
-                      className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
-                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        value={form.throttle_spec}
+                        onChange={(e) => setForm({ ...form, throttle_spec: e.target.value })}
+                        placeholder="Throttle Bush Spec"
+                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={form.throttle_in_code}
+                        onChange={(e) => setForm({ ...form, throttle_in_code: e.target.value })}
+                        placeholder="Throttle IN Code"
+                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs font-mono"
+                      />
+                    </div>
                   )}
+                  <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
+                    <div>
+                      <label className="block text-[11px] text-slate-600">
+                        No. of Holes (HG2 / HG3)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={form.hg_no_of_holes}
+                        onChange={(e) => setForm({ ...form, hg_no_of_holes: e.target.value })}
+                        placeholder="e.g. 8"
+                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600">
+                        Bore Dia (HG2 / HG3)
+                      </label>
+                      <input
+                        value={form.hg_bore_dia}
+                        onChange={(e) => setForm({ ...form, hg_bore_dia: e.target.value })}
+                        placeholder="e.g. 56 H8"
+                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
 
