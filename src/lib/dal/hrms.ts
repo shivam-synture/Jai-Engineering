@@ -1,0 +1,219 @@
+import "server-only";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
+
+export interface WorkerBankRow {
+  id: string;
+  worker_id: string;
+  account_holder_name: string;
+  bank_name: string;
+  branch_name: string | null;
+  account_number: string;
+  ifsc_code: string;
+  upi_id: string | null;
+}
+
+export interface WorkerRow {
+  id: string;
+  worker_code: string;
+  full_name: string;
+  phone: string | null;
+  alternate_phone: string | null;
+  date_of_birth: string | null;
+  joining_date: string | null;
+  designation: string;
+  assigned_machine: string | null;
+  address: string | null;
+  aadhar_no: string | null;
+  pan_no: string | null;
+  salary_type: "MONTHLY" | "DAILY" | "HOURLY";
+  base_salary_inr: number;
+  standard_shift_hours: number;
+  overtime_rate_per_hour: number;
+  weekly_off_day: number;
+  is_active: boolean;
+  notes: string | null;
+  bank?: WorkerBankRow | null;
+}
+
+export interface CommonLeaveRow {
+  id: string;
+  leave_date: string;
+  title: string;
+  is_paid: boolean;
+  notes: string | null;
+}
+
+export interface WorkerAttendanceRow {
+  id: string;
+  worker_id: string;
+  attendance_date: string;
+  status:
+    | "PRESENT"
+    | "HALF_DAY"
+    | "ABSENT"
+    | "WEEKLY_OFF"
+    | "COMMON_LEAVE"
+    | "OVERTIME_WORK";
+  regular_hours: number;
+  overtime_hours: number;
+  is_tuesday_work: boolean;
+  remarks: string | null;
+}
+
+export interface WorkerSalaryRecordRow {
+  id: string;
+  worker_id: string;
+  salary_month: string;
+  total_days_in_month: number;
+  present_days: number;
+  half_days: number;
+  absent_days: number;
+  weekly_off_days: number;
+  common_leave_days: number;
+  regular_hours: number;
+  overtime_hours: number;
+  base_earned_inr: number;
+  overtime_pay_inr: number;
+  allowances_inr: number;
+  deductions_inr: number;
+  net_payable_inr: number;
+  payment_status: "DRAFT" | "APPROVED" | "PAID";
+  payment_date: string | null;
+  payment_ref: string | null;
+  notes: string | null;
+  worker?: WorkerRow | null;
+}
+
+export interface BirthdayWorker {
+  id: string;
+  worker_code: string;
+  full_name: string;
+  designation: string;
+  assigned_machine: string | null;
+  date_of_birth: string;
+}
+
+export async function getTodayBirthdayWorkers(): Promise<BirthdayWorker[]> {
+  if (!isSupabaseConfigured()) return [];
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return [];
+
+  // Current IST (Asia/Kolkata) MM-DD
+  const istParts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const month = istParts.find((p) => p.type === "month")?.value ?? "";
+  const day = istParts.find((p) => p.type === "day")?.value ?? "";
+  const mmdd = `${month}-${day}`;
+
+  const { data } = await supabase
+    .from("workers")
+    .select("id, worker_code, full_name, designation, assigned_machine, date_of_birth")
+    .eq("is_active", true)
+    .not("date_of_birth", "is", null);
+
+  return ((data ?? []) as BirthdayWorker[]).filter(
+    (w) => w.date_of_birth && w.date_of_birth.slice(5, 10) === mmdd
+  );
+}
+
+export interface OperatorOption {
+  id: string;
+  worker_code: string;
+  full_name: string;
+  assigned_machine: string | null;
+}
+
+export async function listActiveOperators(): Promise<OperatorOption[]> {
+  if (!isSupabaseConfigured()) return [];
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return [];
+
+  const { data } = await supabase
+    .from("workers")
+    .select("id, worker_code, full_name, assigned_machine")
+    .eq("is_active", true)
+    .order("full_name", { ascending: true });
+
+  return (data ?? []) as OperatorOption[];
+}
+
+export async function getHrmsDashboardData(monthStr?: string) {
+  const istNow = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const targetMonth = monthStr && /^\d{4}-\d{2}$/.test(monthStr) ? monthStr : istNow.slice(0, 7);
+
+  if (!isSupabaseConfigured()) {
+    return {
+      source: "preview" as const,
+      targetMonth,
+      todayDate: istNow,
+      workers: [] as WorkerRow[],
+      commonLeaves: [] as CommonLeaveRow[],
+      attendance: [] as WorkerAttendanceRow[],
+      salaryRecords: [] as WorkerSalaryRecordRow[],
+    };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    return {
+      source: "preview" as const,
+      targetMonth,
+      todayDate: istNow,
+      workers: [] as WorkerRow[],
+      commonLeaves: [] as CommonLeaveRow[],
+      attendance: [] as WorkerAttendanceRow[],
+      salaryRecords: [] as WorkerSalaryRecordRow[],
+    };
+  }
+
+  const [y, m] = targetMonth.split("-").map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  const monthStart = `${targetMonth}-01`;
+  const monthEnd = `${targetMonth}-${String(lastDay).padStart(2, "0")}`;
+
+  const [{ data: workers }, { data: leaves }, { data: attendance }, { data: salaries }] =
+    await Promise.all([
+      supabase
+        .from("workers")
+        .select("*, bank:worker_bank_details(*)")
+        .order("worker_code", { ascending: true }),
+      supabase.from("common_leaves").select("*").order("leave_date", { ascending: true }),
+      supabase
+        .from("worker_attendance")
+        .select("*")
+        .gte("attendance_date", monthStart)
+        .lte("attendance_date", monthEnd)
+        .order("attendance_date", { ascending: false }),
+      supabase
+        .from("worker_salary_records")
+        .select("*, worker:workers(*, bank:worker_bank_details(*))")
+        .eq("salary_month", targetMonth)
+        .order("created_at", { ascending: false }),
+    ]);
+
+  const normalizedWorkers = ((workers ?? []) as unknown as (WorkerRow & {
+    bank?: WorkerBankRow | WorkerBankRow[] | null;
+  })[]).map((w) => ({
+    ...w,
+    bank: Array.isArray(w.bank) ? (w.bank[0] ?? null) : (w.bank ?? null),
+  }));
+
+  return {
+    source: "supabase" as const,
+    targetMonth,
+    todayDate: istNow,
+    workers: normalizedWorkers as WorkerRow[],
+    commonLeaves: (leaves ?? []) as CommonLeaveRow[],
+    attendance: (attendance ?? []) as WorkerAttendanceRow[],
+    salaryRecords: (salaries ?? []) as unknown as WorkerSalaryRecordRow[],
+  };
+}

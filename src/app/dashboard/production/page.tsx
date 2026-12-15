@@ -8,16 +8,18 @@ import {
 } from "@/lib/dal/operations";
 import { listCustomers } from "@/lib/dal/customers";
 import { listMasterLookups } from "@/lib/dal/masters";
+import { listActiveOperators } from "@/lib/dal/hrms";
 import { ProductionClient } from "./ProductionClient";
 
 async function ProductionContent() {
   await connection();
-  const [ops, reports, custRes, poOptions, machineRes] = await Promise.all([
+  const [ops, reports, custRes, poOptions, machineRes, operatorOptions] = await Promise.all([
     getOperationalSummary(),
     listInspectionReports(),
     listCustomers(),
     listPurchaseOrderOptions(),
     listMasterLookups({ category: "MACHINE", activeOnly: true }),
+    listActiveOperators(),
   ]);
 
   const compIds = Array.from(
@@ -38,6 +40,7 @@ async function ProductionContent() {
       paramsByComponent={paramsByComponent}
       poOptions={poOptions}
       machineOptions={machineRes.items}
+      operatorOptions={operatorOptions}
       source={ops.source}
     />
   );

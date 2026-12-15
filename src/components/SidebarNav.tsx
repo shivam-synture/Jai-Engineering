@@ -11,6 +11,7 @@ import {
   Layers,
   ListChecks,
   Truck,
+  Users,
 } from "lucide-react";
 
 const NAV_GROUPS = [
@@ -30,6 +31,12 @@ const NAV_GROUPS = [
       { href: "/dashboard/production", label: "Machining & Rework", icon: Cog },
       { href: "/dashboard/quality", label: "Quality, Hydro & LPT", icon: FileCheck2 },
       { href: "/dashboard/dispatch", label: "Delivery Challans", icon: Truck },
+    ],
+  },
+  {
+    label: "HRMS & Payroll",
+    items: [
+      { href: "/dashboard/hrms", label: "Workers, Attendance & Salary", icon: Users },
     ],
   },
   // {

@@ -14,6 +14,7 @@ import type {
   PoOption,
 } from "@/lib/dal/operations";
 import type { MasterLookupRow } from "@/lib/dal/masters";
+import type { OperatorOption } from "@/lib/dal/hrms";
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
@@ -35,6 +36,7 @@ export function ProductionClient({
   paramsByComponent,
   poOptions,
   machineOptions = [],
+  operatorOptions = [],
   source,
 }: {
   pieces: CastingPieceRow[];
@@ -43,6 +45,7 @@ export function ProductionClient({
   paramsByComponent: Record<string, ComponentParamRow[]>;
   poOptions: PoOption[];
   machineOptions?: MasterLookupRow[];
+  operatorOptions?: OperatorOption[];
   source: "supabase" | "preview";
 }) {
   const router = useRouter();
@@ -467,18 +470,25 @@ export function ProductionClient({
                         <td className="py-1.5 px-2.5">
                           <select
                             value={obsMap[cp.id]?.machine ?? ""}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const selectedMachine = e.target.value;
+                              const matchedOp = operatorOptions.find(
+                                (o) => o.assigned_machine === selectedMachine
+                              );
                               setObsMap((prev) => ({
                                 ...prev,
                                 [cp.id]: {
                                   obs:
                                     prev[cp.id]?.obs ??
                                     getDefaultObservationValue(cp, "INPIR"),
-                                  machine: e.target.value,
-                                  operator: prev[cp.id]?.operator ?? "",
+                                  machine: selectedMachine,
+                                  operator:
+                                    prev[cp.id]?.operator ||
+                                    matchedOp?.full_name ||
+                                    "",
                                 },
-                              }))
-                            }
+                              }));
+                            }}
                             className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono"
                           >
                             <option value="">Select Machine...</option>
@@ -495,7 +505,7 @@ export function ProductionClient({
                           </select>
                         </td>
                         <td className="py-1.5 px-2.5">
-                          <input
+                          <select
                             value={obsMap[cp.id]?.operator ?? ""}
                             onChange={(e) =>
                               setObsMap((prev) => ({
@@ -509,9 +519,20 @@ export function ProductionClient({
                                 },
                               }))
                             }
-                            placeholder="Operator name"
-                            className="w-full rounded border border-slate-300 px-2 py-1"
-                          />
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                          >
+                            <option value="">Select Operator...</option>
+                            {Array.from(
+                              new Set([
+                                ...operatorOptions.map((o) => o.full_name),
+                                ...(obsMap[cp.id]?.operator ? [obsMap[cp.id].operator] : []),
+                              ])
+                            ).map((opName) => (
+                              <option key={opName} value={opName}>
+                                {opName}
+                              </option>
+                            ))}
+                          </select>
                         </td>
                       </tr>
                     ))}

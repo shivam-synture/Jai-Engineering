@@ -1,12 +1,18 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { getViewerContext } from "@/lib/dal/auth";
+import { getTodayBirthdayWorkers } from "@/lib/dal/hrms";
 import { SidebarNav } from "./SidebarNav";
+import { BirthdayAlertBanner } from "./BirthdayAlertBanner";
 import { AlertTriangle, CheckCircle2, LogIn, UserCheck } from "lucide-react";
 
 export async function AppShell({ children }: { children: React.ReactNode }) {
   await connection();
   const viewer = await getViewerContext();
+  const birthdayWorkers =
+    viewer.authenticated && viewer.role === "ADMIN"
+      ? await getTodayBirthdayWorkers()
+      : [];
 
   if (viewer.configured && !viewer.authenticated) {
     return (
@@ -113,6 +119,9 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
                 M/s Jai Engineering &amp; Repairing Works · GSTIN: 27AAPFJ7138K1ZQ
               </div>
             </div>
+            {viewer.authenticated && viewer.role === "ADMIN" && (
+              <BirthdayAlertBanner birthdays={birthdayWorkers} />
+            )}
             {!viewer.authenticated && (
               <div className="bg-blue-50 border-b border-blue-200 px-4 lg:px-8 py-2 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
