@@ -10,6 +10,7 @@ import type {
   ComponentRecord,
   Customer,
 } from "@/types/erp";
+import type { MasterLookupRow } from "@/lib/dal/masters";
 import {
   ChevronDown,
   ChevronLeft,
@@ -31,6 +32,7 @@ export function ComponentsClient({
   categories,
   seriesList,
   customers,
+  flangeStandards = [],
   source,
   openNewDefault,
 }: {
@@ -41,6 +43,7 @@ export function ComponentsClient({
   categories: ComponentCategory[];
   seriesList: string[];
   customers: Customer[];
+  flangeStandards?: MasterLookupRow[];
   source: "supabase" | "preview";
   openNewDefault?: boolean;
 }) {
@@ -265,6 +268,7 @@ export function ComponentsClient({
           initialComponent={modalState.target}
           categories={categories}
           customers={customers}
+          flangeStandards={flangeStandards}
           source={source}
           onClose={() => setModalState({ open: false, mode: "create", target: null })}
         />

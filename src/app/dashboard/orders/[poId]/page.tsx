@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
-import { getPurchaseOrderWorkspace } from "@/lib/dal/operations";
+import { getPurchaseOrderWorkspace, listComponentParamsByIds } from "@/lib/dal/operations";
 import { listComponents } from "@/lib/dal/components";
 import { PoWorkspaceClient } from "./PoWorkspaceClient";
 
@@ -16,6 +16,11 @@ async function PoWorkspaceContent({ poId }: { poId: string }) {
     notFound();
   }
 
+  const compIds = Array.from(
+    new Set(workspace.lineItems.map((l) => l.component_id).filter(Boolean))
+  );
+  const paramsByComponent = await listComponentParamsByIds(compIds);
+
   return (
     <PoWorkspaceClient
       po={workspace.po}
@@ -29,6 +34,7 @@ async function PoWorkspaceContent({ poId }: { poId: string }) {
       challans={workspace.challans}
       invoices={workspace.invoices}
       catalogComponents={compRes.items}
+      paramsByComponent={paramsByComponent}
     />
   );
 }

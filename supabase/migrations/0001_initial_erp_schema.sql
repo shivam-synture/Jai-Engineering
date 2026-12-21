@@ -483,9 +483,9 @@ CREATE TABLE IF NOT EXISTS public.lpt_certificates (
     client_customer_id  UUID NOT NULL REFERENCES public.customers(id),
     test_date           DATE NOT NULL,
     procedure_ref       VARCHAR(40) NOT NULL DEFAULT 'QN 1110005',
-    cleaner_id          UUID NOT NULL REFERENCES public.lpt_consumables(id),
-    penetrant_id        UUID NOT NULL REFERENCES public.lpt_consumables(id),
-    developer_id        UUID NOT NULL REFERENCES public.lpt_consumables(id),
+    cleaner_id          UUID REFERENCES public.lpt_consumables(id),
+    penetrant_id        UUID REFERENCES public.lpt_consumables(id),
+    developer_id        UUID REFERENCES public.lpt_consumables(id),
     ndt_level2_cert_ref VARCHAR(64) NOT NULL DEFAULT 'SVTECPL/NDT/01115',
     inspected_by        UUID REFERENCES auth.users(id) ON DELETE SET NULL,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -640,13 +640,21 @@ AS $$
 DECLARE
     v_min_exp DATE;
 BEGIN
-    SELECT LEAST(c.expiry_date, p.expiry_date, d.expiry_date)
-      INTO v_min_exp
-      FROM public.lpt_consumables c, public.lpt_consumables p, public.lpt_consumables d
-     WHERE c.id = NEW.cleaner_id AND p.id = NEW.penetrant_id AND d.id = NEW.developer_id;
+    IF NEW.cleaner_id IS NOT NULL AND NEW.penetrant_id IS NOT NULL AND NEW.developer_id IS NOT NULL THEN
+        SELECT LEAST(c.expiry_date, p.expiry_date, d.expiry_date)
+          INTO v_min_exp
+          FROM public.lpt_consumables c, public.lpt_consumables p, public.lpt_consumables d
+         WHERE c.id = NEW.cleaner_id AND p.id = NEW.penetrant_id AND d.id = NEW.developer_id;
 
-    IF v_min_exp IS NULL OR NEW.test_date > v_min_exp THEN
-        RAISE EXCEPTION 'LPT Gate Blocked: Consumable batch expired (earliest expiry %).', v_min_exp;
+        IF v_min_exp IS NULL OR NEW.test_date > v_min_exp THEN
+            RAISE EXCEPTION 'LPT Gate Blocked: Consumable batch expired (earliest expiry %).', v_min_exp;
+        END IF;
+    ELSE
+        IF COALESCE(NULLIF(TRIM(NEW.cleaner_batch), ''), NULL) IS NULL
+           OR COALESCE(NULLIF(TRIM(NEW.penetrant_batch), ''), NULL) IS NULL
+           OR COALESCE(NULLIF(TRIM(NEW.developer_batch), ''), NULL) IS NULL THEN
+            RAISE EXCEPTION 'LPT Gate Blocked: Cleaner, Penetrant, and Developer batch numbers are required.';
+        END IF;
     END IF;
     RETURN NEW;
 END;

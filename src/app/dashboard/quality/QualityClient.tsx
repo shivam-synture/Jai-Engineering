@@ -90,15 +90,20 @@ export function QualityClient({
     }
     return true;
   });
+  const matchesPoNo = (val: string | null | undefined, poNo: string) => {
+    if (!val) return true;
+    const v = val.trim();
+    return v === poNo || v.startsWith(`${poNo}/`);
+  };
   const filteredHydroCerts = hydroCerts.filter((c) => {
-    if (activePo && c.po_no && c.po_no !== activePo.ksb_po_no) return false;
+    if (activePo && !matchesPoNo(c.po_no, activePo.ksb_po_no)) return false;
     if (challanFilter && !(c.challan_no ?? "").toLowerCase().includes(challanFilter.toLowerCase())) {
       return false;
     }
     return true;
   });
   const filteredLptCerts = lptCerts.filter((c) => {
-    if (activePo && c.ksb_po_no && c.ksb_po_no !== activePo.ksb_po_no) return false;
+    if (activePo && !matchesPoNo(c.ksb_po_no, activePo.ksb_po_no)) return false;
     if (
       challanFilter &&
       !(c.our_challan_no ?? "").toLowerCase().includes(challanFilter.toLowerCase())
@@ -214,6 +219,8 @@ export function QualityClient({
     test_pressure_kgcm2: "25.5",
     holding_minutes: "30",
     pressure_gauge_id: defaultGauge?.id ?? "",
+    gauge_cal_date_snap: defaultGauge?.last_cal_date ?? "",
+    gauge_due_date_snap: defaultGauge?.cal_due_date ?? "",
     challan_no: nextDocNo(
       hydroCerts.map((c) => c.challan_no),
       "26/645"
@@ -260,6 +267,8 @@ export function QualityClient({
       test_pressure_kgcm2: String(c.test_pressure_kgcm2),
       holding_minutes: String(c.holding_minutes),
       pressure_gauge_id: c.pressure_gauge_id,
+      gauge_cal_date_snap: c.gauge_cal_date_snap ?? "",
+      gauge_due_date_snap: c.gauge_due_date_snap ?? "",
       challan_no: c.challan_no ?? "",
       po_no: c.po_no ?? "",
       temperature: c.temperature,
@@ -991,9 +1000,17 @@ export function QualityClient({
                 <select
                   required
                   value={hydroForm.pressure_gauge_id}
-                  onChange={(e) =>
-                    setHydroForm((p) => ({ ...p, pressure_gauge_id: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    const g = (pressureGauges.length > 0 ? pressureGauges : instruments).find(
+                      (x) => x.id === e.target.value
+                    );
+                    setHydroForm((p) => ({
+                      ...p,
+                      pressure_gauge_id: e.target.value,
+                      gauge_cal_date_snap: g?.last_cal_date ?? p.gauge_cal_date_snap,
+                      gauge_due_date_snap: g?.cal_due_date ?? p.gauge_due_date_snap,
+                    }));
+                  }}
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
                 >
                   {(pressureGauges.length > 0 ? pressureGauges : instruments).map((g) => {
@@ -1005,6 +1022,34 @@ export function QualityClient({
                     );
                   })}
                 </select>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                      Calibration Date (Editable)
+                    </label>
+                    <input
+                      type="date"
+                      value={hydroForm.gauge_cal_date_snap}
+                      onChange={(e) =>
+                        setHydroForm((p) => ({ ...p, gauge_cal_date_snap: e.target.value }))
+                      }
+                      className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                      Calibration Due Date (Editable)
+                    </label>
+                    <input
+                      type="date"
+                      value={hydroForm.gauge_due_date_snap}
+                      onChange={(e) =>
+                        setHydroForm((p) => ({ ...p, gauge_due_date_snap: e.target.value }))
+                      }
+                      className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
@@ -1600,7 +1645,8 @@ export function QualityClient({
         onClose={() => setPrintHydro(null)}
       >
         {printHydro && (
-          <div className="space-y-3 text-xs border border-slate-500 p-4">
+          <div className="min-h-[272mm] flex flex-col justify-between text-xs border border-slate-700 p-4">
+            <div className="space-y-3">
             <div className="flex justify-between items-start border-b border-slate-400 pb-2">
               <div>
                 <div className="font-bold text-sm uppercase">
@@ -1650,8 +1696,8 @@ export function QualityClient({
                 </tr>
               </thead>
               <tbody>
-                <tr>
-                  <td className="border border-slate-400 p-2 space-y-0.5">
+                <tr className="h-[70mm]">
+                  <td className="border border-slate-400 p-2.5 space-y-1 align-top">
                     <div className="font-semibold">
                       {printHydro.pieces?.[0]?.piece?.po_line?.component?.name}{" "}
                       {printHydro.pieces?.[0]?.piece?.po_line?.component?.size_label}
@@ -1731,7 +1777,8 @@ export function QualityClient({
                 {printHydro.leakage_qty > 0 ? `${printHydro.leakage_qty} NOS.` : "NIL"}
               </div>
             </div>
-            <div className="flex justify-between items-end pt-2 text-[11px]">
+            </div>
+            <div className="flex justify-between items-end pt-4 border-t border-slate-400 text-[11px]">
               <div>
                 <div className="font-semibold">JAI ENGINEERING &amp; REPAIRING WORKS Q.A.</div>
                 <div className="mt-1">Date: {printHydro.witness_date ?? printHydro.test_date}</div>
@@ -1750,7 +1797,8 @@ export function QualityClient({
         onClose={() => setPrintLpt(null)}
       >
         {printLpt && (
-          <div className="space-y-3 text-xs border border-slate-500 p-4">
+          <div className="min-h-[272mm] flex flex-col justify-between text-xs border border-slate-700 p-4">
+            <div className="space-y-3">
             <div className="flex justify-between items-start border-b border-slate-400 pb-2">
               <div>
                 <div className="font-bold text-sm uppercase">
@@ -1862,7 +1910,8 @@ export function QualityClient({
               </tbody>
             </table>
 
-            <div className="flex justify-between items-end pt-2 text-[11px]">
+            </div>
+            <div className="flex justify-between items-end pt-4 border-t border-slate-400 text-[11px]">
               <div>
                 <div className="font-semibold">JAI ENGINEERING &amp; REPAIRING WORKS</div>
                 <div className="mt-2 font-mono text-[10px]">

@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
-import { getOperationalSummary } from "@/lib/dal/operations";
+import { getOperationalSummary, listComponentParamsByIds } from "@/lib/dal/operations";
 import { listCustomers } from "@/lib/dal/customers";
 import { listComponents } from "@/lib/dal/components";
 import { OrdersClient } from "./OrdersClient";
@@ -13,6 +13,11 @@ async function OrdersContent() {
     listComponents({ page: 1, pageSize: 100 }),
   ]);
 
+  const compIds = Array.from(
+    new Set(ops.poLineDetails.map((d) => d.component_id).filter(Boolean))
+  );
+  const paramsByComponent = await listComponentParamsByIds(compIds);
+
   return (
     <OrdersClient
       rows={ops.poBalances}
@@ -20,6 +25,7 @@ async function OrdersContent() {
       pieces={ops.pieces}
       customers={custRes.customers}
       components={compRes.items}
+      paramsByComponent={paramsByComponent}
       source={ops.source}
     />
   );

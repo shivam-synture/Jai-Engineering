@@ -23,23 +23,141 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Custom sleek scrollbar (light UI surfaces + dark sidebar) */
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: #cbd5e1;
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    transition: background-color 150ms ease;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: #94a3b8;
+  }
+
+  *::-webkit-scrollbar-thumb:active {
+    background-color: #64748b;
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* Dark sidebar scrollbar */
+  aside,
+  aside * {
+    scrollbar-color: #334155 transparent;
+  }
+
+  aside::-webkit-scrollbar-thumb,
+  aside *::-webkit-scrollbar-thumb {
+    background-color: #334155;
+  }
+
+  aside::-webkit-scrollbar-thumb:hover,
+  aside *::-webkit-scrollbar-thumb:hover {
+    background-color: #475569;
+  }
+
+  aside::-webkit-scrollbar-thumb:active,
+  aside *::-webkit-scrollbar-thumb:active {
+    background-color: #64748b;
+  }
+}
+
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
 @media print {
+
+  html,
+  body {
+    width: 210mm !important;
+    min-height: 297mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
   aside,
   .no-print {
     display: none !important;
   }
-  body {
-    background: #ffffff !important;
-  }
+
   main {
     padding: 0 !important;
+    margin: 0 !important;
     max-width: 100% !important;
+    width: 210mm !important;
   }
+
+  /* When a PrintFrame modal is open, hide all sibling UI sections behind it */
+  body:has(.print-backdrop) main>div> :not(.print-backdrop) {
+    display: none !important;
+  }
+
+  .print-backdrop {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: transparent !important;
+    overflow: visible !important;
+  }
+
+  .print-dialog {
+    width: 210mm !important;
+    max-width: 210mm !important;
+    margin: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
   .print-sheet {
     border: none !important;
     box-shadow: none !important;
     margin: 0 !important;
-    padding: 0 !important;
+    padding: 10mm 12mm !important;
+    width: 210mm !important;
+    min-height: 297mm !important;
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+  }
+
+  .print-sheet table {
     width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  .print-sheet thead {
+    display: table-header-group;
+  }
+
+  .print-sheet tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

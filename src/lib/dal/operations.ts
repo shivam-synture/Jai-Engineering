@@ -63,6 +63,35 @@ export interface PoLineDetailRow {
     priority: "NORMAL" | "P1" | "P2" | "P3" | "URGENT";
     remarks: string | null;
   } | null;
+  component?: {
+    id: string;
+    name: string;
+    size_label: string;
+    base_drawing_no: string;
+    drawing_rev: string | null;
+    execution_drawing_no?: string | null;
+    connection_drilling_opts?: string[] | null;
+    stage_taper_spec?: string | null;
+    stage_drill_holes?: number | null;
+    stage_drill_dist_mm?: number | null;
+    default_quality_class?: string | null;
+    requires_wr?: boolean | null;
+    wr_size_spec?: string | null;
+    wr_in_code?: string | null;
+    requires_throttle?: boolean | null;
+    throttle_spec?: string | null;
+    throttle_in_code?: string | null;
+    hg_no_of_holes?: number | null;
+    hg_bore_dia?: string | null;
+  } | null;
+  variant?: {
+    id: string;
+    material_grade: string;
+    quality_class?: string | null;
+    in_code: string | null;
+    raw_code: string | null;
+    flange_standard: string | null;
+  } | null;
 }
 
 export interface InstrumentRow {
@@ -375,6 +404,15 @@ export async function getOperationalSummary() {
         purchase_order:purchase_orders(
           id, flow_type, customer_id, end_oem_id, ksb_po_no, ksb_po_date, foundry_po_ref,
           payment_terms, delivery_terms, buyer_contact_name, priority, remarks
+        ),
+        component:components(
+          id, name, size_label, base_drawing_no, drawing_rev, execution_drawing_no,
+          connection_drilling_opts, stage_taper_spec, stage_drill_holes, stage_drill_dist_mm,
+          default_quality_class, requires_wr, wr_size_spec, wr_in_code,
+          requires_throttle, throttle_spec, throttle_in_code, hg_no_of_holes, hg_bore_dia
+        ),
+        variant:component_variants(
+          id, material_grade, quality_class, in_code, raw_code, flange_standard
         )
       `
       )
@@ -399,7 +437,13 @@ export async function getOperationalSummary() {
       .limit(200),
   ]);
 
-  const rows = (balances ?? []) as PoBalanceRow[];
+  const details = (poLineDetails ?? []) as unknown as PoLineDetailRow[];
+  const detailOrder = new Map(details.map((d, idx) => [d.id, idx]));
+  const rows = ((balances ?? []) as PoBalanceRow[]).slice().sort((a, b) => {
+    const ia = detailOrder.get(a.po_line_item_id) ?? Number.MAX_SAFE_INTEGER;
+    const ib = detailOrder.get(b.po_line_item_id) ?? Number.MAX_SAFE_INTEGER;
+    return ia - ib;
+  });
   const balQtyAtJai = rows.reduce((acc, r) => acc + (r.bal_qty_at_jai || 0), 0);
   const balFromFoundry = rows.reduce((acc, r) => acc + (r.bal_qty_from_foundry || 0), 0);
   const wipValueInr = rows.reduce((acc, r) => acc + Number(r.wip_amount_inr || 0), 0);
@@ -407,7 +451,7 @@ export async function getOperationalSummary() {
   return {
     source: "supabase" as const,
     poBalances: rows,
-    poLineDetails: (poLineDetails ?? []) as unknown as PoLineDetailRow[],
+    poLineDetails: details,
     instruments: (instruments ?? []) as InstrumentRow[],
     pieces: (pieces ?? []) as unknown as CastingPieceRow[],
     counts: {
@@ -632,6 +676,8 @@ export interface PoOptionLine {
   component_name: string;
   size_label: string;
   base_drawing_no: string;
+  drawing_rev: string | null;
+  inpir_format_code: string | null;
   in_code: string | null;
   material_grade: string | null;
   ksb_ordered_qty: number;
@@ -664,7 +710,7 @@ export async function listPurchaseOrderOptions(): Promise<PoOption[]> {
       end_oem:customers!purchase_orders_end_oem_id_fkey(short_name),
       po_line_items(
         id, line_item_no, component_id, ksb_ordered_qty,
-        component:components(name, size_label, base_drawing_no),
+        component:components(name, size_label, base_drawing_no, drawing_rev, inpir_format_code),
         variant:component_variants(material_grade, in_code)
       )
     `
@@ -688,7 +734,13 @@ export async function listPurchaseOrderOptions(): Promise<PoOption[]> {
         line_item_no: string;
         component_id: string;
         ksb_ordered_qty: number;
-        component?: { name: string; size_label: string; base_drawing_no: string } | null;
+        component?: {
+          name: string;
+          size_label: string;
+          base_drawing_no: string;
+          drawing_rev: string | null;
+          inpir_format_code: string | null;
+        } | null;
         variant?: { material_grade: string; in_code: string | null } | null;
       }[];
     };
@@ -709,6 +761,8 @@ export async function listPurchaseOrderOptions(): Promise<PoOption[]> {
         component_name: l.component?.name ?? "Component",
         size_label: l.component?.size_label ?? "",
         base_drawing_no: l.component?.base_drawing_no ?? "",
+        drawing_rev: l.component?.drawing_rev ?? null,
+        inpir_format_code: l.component?.inpir_format_code ?? null,
         in_code: l.variant?.in_code ?? null,
         material_grade: l.variant?.material_grade ?? null,
         ksb_ordered_qty: l.ksb_ordered_qty,
@@ -749,8 +803,8 @@ export async function getPurchaseOrderWorkspace(poId: string) {
       .select(
         `
         *,
-        component:components(id, name, size_label, base_drawing_no, drawing_rev, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
-        variant:component_variants(id, material_grade, in_code, raw_code, flange_standard, job_work_rate_inr)
+        component:components(id, name, size_label, base_drawing_no, drawing_rev, execution_drawing_no, connection_drilling_opts, stage_taper_spec, stage_drill_holes, stage_drill_dist_mm, default_quality_class, requires_wr, wr_size_spec, wr_in_code, requires_throttle, throttle_spec, throttle_in_code, hg_no_of_holes, hg_bore_dia, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
+        variant:component_variants(id, material_grade, quality_class, in_code, raw_code, flange_standard, job_work_rate_inr)
       `
       )
       .eq("purchase_order_id", poId)
@@ -812,7 +866,9 @@ export async function getPurchaseOrderWorkspace(poId: string) {
       h.po_no === ksbPoNo ||
       (h.pieces ?? []).some((hp) => hp.piece && pieceIds.has(hp.piece.id))
   );
-  const poLpt = allLpt.filter((l) => l.ksb_po_no === ksbPoNo);
+  const poLpt = allLpt.filter(
+    (l) => l.ksb_po_no === ksbPoNo || (l.ksb_po_no ?? "").startsWith(`${ksbPoNo}/`)
+  );
   const poChallans = allChallans.filter(
     (c) =>
       c.po_no === ksbPoNo ||

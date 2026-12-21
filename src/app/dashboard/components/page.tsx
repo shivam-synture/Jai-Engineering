@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { listComponents } from "@/lib/dal/components";
 import { listCustomers } from "@/lib/dal/customers";
+import { listMasterLookups } from "@/lib/dal/masters";
 import { ComponentsClient } from "./ComponentsClient";
 
 async function ComponentsContent({
@@ -18,9 +19,10 @@ async function ComponentsContent({
   const page = typeof sp.page === "string" ? Math.max(1, Number(sp.page)) : 1;
   const pageSize = 25;
 
-  const [catalog, custRes] = await Promise.all([
+  const [catalog, custRes, flangeRes] = await Promise.all([
     listComponents({ query, categoryId, series, onlyHydro, page, pageSize }),
     listCustomers(),
+    listMasterLookups({ category: "FLANGE_STANDARD", activeOnly: true }),
   ]);
 
   return (
@@ -32,6 +34,7 @@ async function ComponentsContent({
       categories={catalog.categories}
       seriesList={catalog.seriesList}
       customers={custRes.customers}
+      flangeStandards={flangeRes.items}
       source={catalog.source}
       openNewDefault={sp.new === "1"}
     />
