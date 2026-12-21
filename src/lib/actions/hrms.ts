@@ -13,11 +13,17 @@ import {
 } from "@/lib/validation/hrms-schemas";
 import type { ActionResult } from "@/types/erp";
 import {
+  decodeSalaryNotesAndExtra,
   decodeWorkerNotesAndExtra,
+  encodeSalaryNotesWithExtra,
   encodeWorkerNotesWithExtra,
   isMissingColumnError,
   type WorkerExtraMetadata,
 } from "@/lib/utils/worker-extra";
+import {
+  calculateWorkerMonthSalary,
+  type SalaryAttendanceInput,
+} from "@/lib/utils/salary-calc";
 
 function revalidateHrms() {
   revalidatePath("/dashboard/hrms");
@@ -35,6 +41,8 @@ function buildWorkerPayloads(parsedData: ReturnType<typeof workerInputSchema.par
     pant_size,
     education,
     work_experience,
+    esic_applicable,
+    advance_balance_inr,
     notes,
     ...core
   } = parsedData;
@@ -63,6 +71,8 @@ function buildWorkerPayloads(parsedData: ReturnType<typeof workerInputSchema.par
     pant_size: pant_size || null,
     education: education || null,
     work_experience: work_experience || null,
+    esic_applicable: Boolean(esic_applicable),
+    advance_balance_inr: Number(advance_balance_inr || 0),
   };
 
   const extraMeta: WorkerExtraMetadata = {
@@ -490,128 +500,115 @@ export async function generateMonthlySalariesAction(
     return { ok: false, error: "No active workers found." };
   }
 
-  const paidCommonLeaveDates = new Set(
-    (leaves ?? []).filter((l) => l.is_paid).map((l) => l.leave_date)
-  );
   const existingMap = new Map((existing ?? []).map((r) => [r.worker_id, r]));
 
-  const records = workers.map((w) => {
-    const wAtt = (attendance ?? []).filter((a) => a.worker_id === w.id);
-    const attByDate = new Map(wAtt.map((a) => [a.attendance_date, a]));
+  const records = workers.map((rawWorker) => {
+    const { extra: wExtra } = decodeWorkerNotesAndExtra(rawWorker.notes);
+    const esicApplicable = Boolean(rawWorker.esic_applicable ?? wExtra.esic_applicable ?? false);
+    const workerAdvBal = Number(rawWorker.advance_balance_inr ?? wExtra.advance_balance_inr ?? 0);
 
-    let presentDays = 0;
-    let halfDays = 0;
-    let absentDays = 0;
-    let weeklyOffDays = 0;
-    let commonLeaveDays = 0;
-    let regHours = 0;
-    let otHours = 0;
+    const calc = calculateWorkerMonthSalary({
+      worker: {
+        id: rawWorker.id,
+        salary_type: rawWorker.salary_type,
+        base_salary_inr: Number(rawWorker.base_salary_inr || 0),
+        standard_shift_hours: Number(rawWorker.standard_shift_hours || 8),
+        overtime_rate_per_hour: Number(rawWorker.overtime_rate_per_hour || 0),
+        weekly_off_day: rawWorker.weekly_off_day ?? 2,
+        esic_applicable: esicApplicable,
+        advance_balance_inr: workerAdvBal,
+      },
+      salaryMonth,
+      todayIst,
+      attendance: (attendance ?? []) as SalaryAttendanceInput[],
+      commonLeaves: (leaves ?? []) as { leave_date: string; title: string; is_paid: boolean }[],
+    });
 
-    for (let day = 1; day <= totalDays; day++) {
-      const dateStr = `${salaryMonth}-${String(day).padStart(2, "0")}`;
-      const dow = new Date(y, m - 1, day).getDay();
-      const rec = attByDate.get(dateStr);
-
-      if (rec) {
-        regHours += Number(rec.regular_hours || 0);
-        otHours += Number(rec.overtime_hours || 0);
-        if (rec.status === "PRESENT") presentDays += 1;
-        else if (rec.status === "HALF_DAY") halfDays += 1;
-        else if (rec.status === "ABSENT") absentDays += 1;
-        else if (rec.status === "WEEKLY_OFF") weeklyOffDays += 1;
-        else if (rec.status === "COMMON_LEAVE") commonLeaveDays += 1;
-        else if (rec.status === "OVERTIME_WORK") {
-          // Tuesday / Weekly-off work is purely hour-based OT, still counts weekly off
-          if (dow === (w.weekly_off_day ?? 2)) weeklyOffDays += 1;
-          else presentDays += 1;
-        }
-      } else if (dateStr <= todayIst && paidCommonLeaveDates.has(dateStr)) {
-        commonLeaveDays += 1;
-      } else if (dateStr <= todayIst && dow === (w.weekly_off_day ?? 2)) {
-        // Only credit a past/today Weekly Off if the worker actually worked in that week
-        const winStart = day > 6 ? day - 6 : day + 1;
-        const winEnd = day > 6 ? day - 1 : Math.min(totalDays, day + 6);
-        let workedInWeek = false;
-        for (let wd = winStart; wd <= winEnd; wd++) {
-          const wDate = `${salaryMonth}-${String(wd).padStart(2, "0")}`;
-          if (wDate > todayIst) continue;
-          const wRec = attByDate.get(wDate);
-          if (
-            wRec &&
-            (wRec.status === "PRESENT" ||
-              wRec.status === "HALF_DAY" ||
-              (wRec.status === "OVERTIME_WORK" &&
-                new Date(y, m - 1, wd).getDay() !== (w.weekly_off_day ?? 2)))
-          ) {
-            workedInWeek = true;
-            break;
-          }
-        }
-        if (workedInWeek) weeklyOffDays += 1;
-      }
-    }
-
-    const hasWorkedInMonth = presentDays > 0 || halfDays > 0 || regHours > 0;
-    const effectiveWeeklyOffDays = hasWorkedInMonth ? weeklyOffDays : 0;
-    const effectiveCommonLeaveDays = hasWorkedInMonth ? commonLeaveDays : 0;
-    const paidDays = hasWorkedInMonth
-      ? presentDays + halfDays * 0.5 + effectiveCommonLeaveDays + effectiveWeeklyOffDays
-      : 0;
-    const baseSalary = Number(w.base_salary_inr || 0);
-    const shiftHrs = Number(w.standard_shift_hours || 8);
-
-    let baseEarned = 0;
-    let defaultOtRate = Number(w.overtime_rate_per_hour || 0);
-    if (hasWorkedInMonth) {
-      if (w.salary_type === "MONTHLY") {
-        baseEarned = (baseSalary / totalDays) * paidDays;
-        if (defaultOtRate <= 0) defaultOtRate = baseSalary / (totalDays * shiftHrs);
-      } else if (w.salary_type === "DAILY") {
-        baseEarned = baseSalary * paidDays;
-        if (defaultOtRate <= 0) defaultOtRate = baseSalary / shiftHrs;
-      } else {
-        baseEarned = baseSalary * regHours;
-        if (defaultOtRate <= 0) defaultOtRate = baseSalary;
-      }
-    } else if (defaultOtRate <= 0) {
-      if (w.salary_type === "MONTHLY") defaultOtRate = baseSalary / (totalDays * shiftHrs);
-      else if (w.salary_type === "DAILY") defaultOtRate = baseSalary / shiftHrs;
-      else defaultOtRate = baseSalary;
-    }
-
-    const otPay = otHours * defaultOtRate;
-    const prev = existingMap.get(w.id);
+    const prev = existingMap.get(rawWorker.id);
+    const { notes: prevCleanNotes, extra: prevSalExtra } = decodeSalaryNotesAndExtra(prev?.notes);
     const allowances = Number(prev?.allowances_inr ?? 0);
     const deductions = Number(prev?.deductions_inr ?? 0);
-    const net = Math.max(0, Math.round(baseEarned + otPay + allowances - deductions));
+    const actualAmount = calc.monthAmountInr + allowances;
+    const prevEsic = Number(prev?.esic_inr ?? prevSalExtra.esic_inr ?? 0);
+    const esic = esicApplicable ? Number((actualAmount * 0.0075).toFixed(2)) : prevEsic;
+    const advBalance = Number(
+      prev?.advance_balance_inr ?? prevSalExtra.advance_balance_inr ?? workerAdvBal
+    );
+    const net = Math.max(0, Math.round(actualAmount - esic - deductions));
 
     return {
-      worker_id: w.id,
-      salary_month: salaryMonth,
-      total_days_in_month: totalDays,
-      present_days: presentDays,
-      half_days: halfDays,
-      absent_days: absentDays,
-      weekly_off_days: effectiveWeeklyOffDays,
-      common_leave_days: effectiveCommonLeaveDays,
-      regular_hours: Number(regHours.toFixed(2)),
-      overtime_hours: Number(otHours.toFixed(2)),
-      base_earned_inr: Number(baseEarned.toFixed(2)),
-      overtime_pay_inr: Number(otPay.toFixed(2)),
-      allowances_inr: allowances,
-      deductions_inr: deductions,
-      net_payable_inr: net,
-      payment_status: prev?.payment_status ?? "DRAFT",
-      payment_date: prev?.payment_date ?? null,
-      payment_ref: prev?.payment_ref ?? null,
-      notes: prev?.notes ?? null,
-      generated_by: actorId,
+      full: {
+        worker_id: rawWorker.id,
+        salary_month: salaryMonth,
+        total_days_in_month: calc.totalDaysInMonth,
+        present_days: calc.presentDays,
+        half_days: calc.halfDays,
+        absent_days: calc.absentDays,
+        weekly_off_days: calc.weeklyOffDays,
+        common_leave_days: calc.commonLeaveDays,
+        regular_hours: calc.regularHours,
+        overtime_hours: calc.overtimeHours,
+        per_day_rate_inr: calc.perDayRate,
+        rate_per_hour_inr: calc.ratePerHour,
+        base_earned_inr: calc.baseEarnedInr,
+        overtime_pay_inr: calc.overtimePayInr,
+        allowances_inr: allowances,
+        esic_inr: esic,
+        deductions_inr: deductions,
+        advance_balance_inr: advBalance,
+        net_payable_inr: net,
+        payment_status: prev?.payment_status ?? "DRAFT",
+        payment_date: prev?.payment_date ?? null,
+        payment_ref: prev?.payment_ref ?? null,
+        notes: prevCleanNotes,
+        generated_by: actorId,
+      },
+      fallback: {
+        worker_id: rawWorker.id,
+        salary_month: salaryMonth,
+        total_days_in_month: calc.totalDaysInMonth,
+        present_days: calc.presentDays,
+        half_days: calc.halfDays,
+        absent_days: calc.absentDays,
+        weekly_off_days: calc.weeklyOffDays,
+        common_leave_days: calc.commonLeaveDays,
+        regular_hours: calc.regularHours,
+        overtime_hours: calc.overtimeHours,
+        base_earned_inr: calc.baseEarnedInr,
+        overtime_pay_inr: calc.overtimePayInr,
+        allowances_inr: allowances,
+        deductions_inr: deductions,
+        net_payable_inr: net,
+        payment_status: prev?.payment_status ?? "DRAFT",
+        payment_date: prev?.payment_date ?? null,
+        payment_ref: prev?.payment_ref ?? null,
+        notes: encodeSalaryNotesWithExtra(prevCleanNotes, {
+          per_day_rate_inr: calc.perDayRate,
+          rate_per_hour_inr: calc.ratePerHour,
+          esic_inr: esic,
+          advance_balance_inr: advBalance,
+        }),
+        generated_by: actorId,
+      },
     };
   });
 
-  const { error } = await supabase
+  let { error } = await supabase
     .from("worker_salary_records")
-    .upsert(records, { onConflict: "worker_id,salary_month" });
+    .upsert(
+      records.map((r) => r.full),
+      { onConflict: "worker_id,salary_month" }
+    );
+
+  if (error && isMissingColumnError(error)) {
+    const retry = await supabase
+      .from("worker_salary_records")
+      .upsert(
+        records.map((r) => r.fallback),
+        { onConflict: "worker_id,salary_month" }
+      );
+    error = retry.error;
+  }
 
   if (error) return { ok: false, error: error.message };
 
@@ -636,36 +633,63 @@ export async function updateSalaryRecordAction(payload: unknown): Promise<Action
 
   const { data: rec } = await supabase
     .from("worker_salary_records")
-    .select("base_earned_inr, overtime_pay_inr")
+    .select("*")
     .eq("worker_id", d.worker_id)
     .eq("salary_month", d.salary_month)
     .single();
 
   if (!rec) return { ok: false, error: "Salary record not found." };
 
+  const { notes: cleanNotes } = decodeSalaryNotesAndExtra(d.notes);
+  const { extra: existingExtra } = decodeSalaryNotesAndExtra(rec.notes);
   const net = Math.max(
     0,
     Math.round(
       Number(rec.base_earned_inr) +
         Number(rec.overtime_pay_inr) +
         d.allowances_inr -
+        d.esic_inr -
         d.deductions_inr
     )
   );
 
-  const { error } = await supabase
+  let { error } = await supabase
     .from("worker_salary_records")
     .update({
       allowances_inr: d.allowances_inr,
+      esic_inr: d.esic_inr,
       deductions_inr: d.deductions_inr,
+      advance_balance_inr: d.advance_balance_inr,
       net_payable_inr: net,
       payment_status: d.payment_status,
       payment_date: d.payment_date || null,
       payment_ref: d.payment_ref || null,
-      notes: d.notes || null,
+      notes: cleanNotes,
     })
     .eq("worker_id", d.worker_id)
     .eq("salary_month", d.salary_month);
+
+  if (error && isMissingColumnError(error)) {
+    const retry = await supabase
+      .from("worker_salary_records")
+      .update({
+        allowances_inr: d.allowances_inr,
+        deductions_inr: d.deductions_inr,
+        net_payable_inr: net,
+        payment_status: d.payment_status,
+        payment_date: d.payment_date || null,
+        payment_ref: d.payment_ref || null,
+        notes: encodeSalaryNotesWithExtra(cleanNotes, {
+          per_day_rate_inr: Number(rec.per_day_rate_inr ?? existingExtra.per_day_rate_inr ?? 0),
+          rate_per_hour_inr: Number(rec.rate_per_hour_inr ?? existingExtra.rate_per_hour_inr ?? 0),
+          esic_inr: d.esic_inr,
+          advance_balance_inr: d.advance_balance_inr,
+        }),
+      })
+      .eq("worker_id", d.worker_id)
+      .eq("salary_month", d.salary_month);
+    error = retry.error;
+  }
 
   if (error) return { ok: false, error: error.message };
 

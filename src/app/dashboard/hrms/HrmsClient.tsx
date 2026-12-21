@@ -26,14 +26,21 @@ import type {
 import type { MasterLookupRow } from "@/lib/dal/masters";
 import { PrintFrame } from "@/components/PrintFrame";
 import { CompanyStamp } from "@/components/CompanyStamp";
+import { AttendanceCharts } from "@/components/AttendanceCharts";
 import { inrAmountToWords } from "@/lib/utils/number-to-words";
 import {
+  calculateWorkerMonthSalary,
+  getWorkerRates,
+} from "@/lib/utils/salary-calc";
+import {
+  AlertTriangle,
   BarChart3,
   Cake,
   CalendarDays,
   Camera,
   Clock,
   Edit3,
+  FileSpreadsheet,
   GraduationCap,
   Landmark,
   Plus,
@@ -47,7 +54,7 @@ import {
   X,
 } from "lucide-react";
 
-type HrmsTab = "workers" | "attendance" | "overtime" | "leaves" | "salary";
+type HrmsTab = "workers" | "attendance" | "worker-sheet" | "overtime" | "leaves" | "salary";
 type AttStatus =
   | "PRESENT"
   | "HALF_DAY"
@@ -85,13 +92,21 @@ export function HrmsClient({
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
   const [printSlip, setPrintSlip] = useState<WorkerSalaryRecordRow | null>(null);
+  const [printAcSheet, setPrintAcSheet] = useState(false);
 
   const activeWorkers = useMemo(() => workers.filter((w) => w.is_active), [workers]);
+  const [sheetWorkerId, setSheetWorkerId] = useState<string>(
+    () => activeWorkers[0]?.id ?? workers[0]?.id ?? ""
+  );
+  const [sheetEdits, setSheetEdits] = useState<
+    Record<string, { status: AttStatus; regular_hours: string; overtime_hours: string; remarks: string }>
+  >({});
 
   // 1. Worker + Bank Modal State
   const [workerModalOpen, setWorkerModalOpen] = useState(false);
   const [editingWorker, setEditingWorker] = useState<WorkerRow | null>(null);
   const [viewingWorker, setViewingWorker] = useState<WorkerRow | null>(null);
+  const [deletingWorker, setDeletingWorker] = useState<WorkerRow | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [wForm, setWForm] = useState({
@@ -114,11 +129,13 @@ export function HrmsClient({
     pant_size: "",
     education: "",
     work_experience: "",
-    salary_type: "MONTHLY" as "MONTHLY" | "DAILY" | "HOURLY",
-    base_salary_inr: "18000",
+    salary_type: "DAILY" as "DAILY" | "HOURLY" | "MONTHLY",
+    base_salary_inr: "750",
     standard_shift_hours: "8",
     overtime_rate_per_hour: "0",
     weekly_off_day: "2",
+    esic_applicable: false,
+    advance_balance_inr: "0",
     is_active: true,
     notes: "",
     include_bank: true,
@@ -155,11 +172,13 @@ export function HrmsClient({
       pant_size: "",
       education: "",
       work_experience: "",
-      salary_type: "MONTHLY",
-      base_salary_inr: "18000",
+      salary_type: "DAILY",
+      base_salary_inr: "750",
       standard_shift_hours: "8",
       overtime_rate_per_hour: "0",
       weekly_off_day: "2",
+      esic_applicable: false,
+      advance_balance_inr: "0",
       is_active: true,
       notes: "",
       include_bank: true,
@@ -203,6 +222,8 @@ export function HrmsClient({
       standard_shift_hours: String(w.standard_shift_hours),
       overtime_rate_per_hour: String(w.overtime_rate_per_hour),
       weekly_off_day: String(w.weekly_off_day ?? 2),
+      esic_applicable: Boolean(w.esic_applicable),
+      advance_balance_inr: String(w.advance_balance_inr ?? 0),
       is_active: w.is_active,
       notes: w.notes ?? "",
       include_bank: Boolean(w.bank),
@@ -261,10 +282,10 @@ export function HrmsClient({
       wForm.include_bank &&
       Boolean(
         wForm.bank_name.trim() ||
-          wForm.branch_name.trim() ||
-          wForm.account_number.trim() ||
-          wForm.ifsc_code.trim() ||
-          wForm.upi_id.trim()
+        wForm.branch_name.trim() ||
+        wForm.account_number.trim() ||
+        wForm.ifsc_code.trim() ||
+        wForm.upi_id.trim()
       );
     const payload = {
       worker_code: wForm.worker_code,
@@ -291,6 +312,8 @@ export function HrmsClient({
       standard_shift_hours: Number(wForm.standard_shift_hours) || 8,
       overtime_rate_per_hour: Number(wForm.overtime_rate_per_hour) || 0,
       weekly_off_day: Number(wForm.weekly_off_day),
+      esic_applicable: wForm.esic_applicable,
+      advance_balance_inr: Number(wForm.advance_balance_inr) || 0,
       is_active: wForm.is_active,
       notes: wForm.notes || null,
       bank: hasBank
@@ -323,13 +346,27 @@ export function HrmsClient({
 
   function handleDeleteWorker(w: WorkerRow) {
     setErr(null);
+    setOkMsg(null);
+    setDeletingWorker(w);
+  }
+
+  function confirmDeleteWorker() {
+    if (!deletingWorker) return;
+    const target = deletingWorker;
+    setErr(null);
     startTransition(async () => {
-      const res = await deleteWorkerAction(w.id);
+      const res = await deleteWorkerAction(target.id);
+      setDeletingWorker(null);
       if (!res.ok) {
         setErr(res.error || "Failed to delete worker.");
         return;
       }
-      setOkMsg(`Deleted worker ${w.full_name}.`);
+      if (viewingWorker?.id === target.id) setViewingWorker(null);
+      if (editingWorker?.id === target.id) {
+        setEditingWorker(null);
+        setWorkerModalOpen(false);
+      }
+      setOkMsg(`Deleted worker ${target.full_name}.`);
       router.refresh();
     });
   }
@@ -410,78 +447,135 @@ export function HrmsClient({
     });
   }
 
-  // Monthly Attendance Analysis per worker
+  // Monthly Attendance & Daily-Basis Earnings Analysis per worker
   const monthlyAnalysis = useMemo(() => {
-    const [y, m] = targetMonth.split("-").map(Number);
-    const totalDays = new Date(y, m, 0).getDate();
-    const paidLeaveDates = new Set(commonLeaves.map((l) => l.leave_date));
-
     return activeWorkers.map((w) => {
-      const wAtt = attendance.filter((a) => a.worker_id === w.id);
-      const byDate = new Map(wAtt.map((a) => [a.attendance_date, a]));
-      let present = 0;
-      let half = 0;
-      let absent = 0;
-      let weeklyOff = 0;
-      let commonLeave = 0;
-      let regHours = 0;
-      let otHours = 0;
-
-      for (let day = 1; day <= totalDays; day++) {
-        const dStr = `${targetMonth}-${String(day).padStart(2, "0")}`;
-        const dow = new Date(y, m - 1, day).getDay();
-        const rec = byDate.get(dStr);
-        if (rec) {
-          regHours += Number(rec.regular_hours || 0);
-          otHours += Number(rec.overtime_hours || 0);
-          if (rec.status === "PRESENT") present++;
-          else if (rec.status === "HALF_DAY") half++;
-          else if (rec.status === "ABSENT") absent++;
-          else if (rec.status === "WEEKLY_OFF") weeklyOff++;
-          else if (rec.status === "COMMON_LEAVE") commonLeave++;
-          else if (rec.status === "OVERTIME_WORK") {
-            if (dow === (w.weekly_off_day ?? 2)) weeklyOff++;
-            else present++;
-          }
-        } else if (dStr <= todayDate && paidLeaveDates.has(dStr)) {
-          commonLeave++;
-        } else if (dStr <= todayDate && dow === (w.weekly_off_day ?? 2)) {
-          const winStart = day > 6 ? day - 6 : day + 1;
-          const winEnd = day > 6 ? day - 1 : Math.min(totalDays, day + 6);
-          let workedInWeek = false;
-          for (let wd = winStart; wd <= winEnd; wd++) {
-            const wDate = `${targetMonth}-${String(wd).padStart(2, "0")}`;
-            if (wDate > todayDate) continue;
-            const wRec = byDate.get(wDate);
-            if (
-              wRec &&
-              (wRec.status === "PRESENT" ||
-                wRec.status === "HALF_DAY" ||
-                (wRec.status === "OVERTIME_WORK" &&
-                  new Date(y, m - 1, wd).getDay() !== (w.weekly_off_day ?? 2)))
-            ) {
-              workedInWeek = true;
-              break;
-            }
-          }
-          if (workedInWeek) weeklyOff++;
-        }
-      }
-      const workingDays = Math.max(1, totalDays - weeklyOff - commonLeave);
-      const pct = Math.min(100, Math.round(((present + half * 0.5) / workingDays) * 100));
+      const calc = calculateWorkerMonthSalary({
+        worker: w,
+        salaryMonth: targetMonth,
+        todayIst: todayDate,
+        attendance,
+        commonLeaves,
+      });
+      const workingDays = Math.max(
+        1,
+        calc.totalDaysInMonth - calc.weeklyOffDays - calc.commonLeaveDays
+      );
+      const pct = Math.min(
+        100,
+        Math.round(((calc.presentDays + calc.halfDays * 0.5) / workingDays) * 100)
+      );
       return {
         worker: w,
-        present,
-        half,
-        absent,
-        weeklyOff,
-        commonLeave,
-        regHours,
-        otHours,
+        present: calc.presentDays,
+        half: calc.halfDays,
+        absent: calc.absentDays,
+        weeklyOff: calc.weeklyOffDays,
+        commonLeave: calc.commonLeaveDays,
+        regHours: calc.regularHours,
+        otHours: calc.overtimeHours,
+        totalHours: calc.totalWorkedHours,
+        perDayRate: calc.perDayRate,
+        ratePerHour: calc.ratePerHour,
+        monthAmount: calc.monthAmountInr,
+        dailyRows: calc.dailyRows,
         pct,
       };
     });
   }, [activeWorkers, attendance, commonLeaves, targetMonth, todayDate]);
+
+  // 2B. Worker-Wise Attendance & Payment Sheet (matches individual worker Excel sheets)
+  const selectedSheetWorker = useMemo(
+    () =>
+      workers.find((w) => w.id === sheetWorkerId) ??
+      activeWorkers[0] ??
+      workers[0] ??
+      null,
+    [workers, activeWorkers, sheetWorkerId]
+  );
+
+  const sheetAttendanceMerged = useMemo(() => {
+    if (!selectedSheetWorker) return attendance;
+    const base = attendance.filter((a) => a.worker_id === selectedSheetWorker.id);
+    const byDate = new Map(base.map((a) => [a.attendance_date, a]));
+    for (const [dateStr, ed] of Object.entries(sheetEdits)) {
+      const dow = new Date(`${dateStr}T00:00:00`).getDay();
+      const isTue = dow === (selectedSheetWorker.weekly_off_day ?? 2);
+      const reg = Number(ed.regular_hours) || 0;
+      const ot = Number(ed.overtime_hours) || 0;
+      byDate.set(dateStr, {
+        id: byDate.get(dateStr)?.id ?? `draft-${dateStr}`,
+        worker_id: selectedSheetWorker.id,
+        attendance_date: dateStr,
+        status: ed.status,
+        regular_hours: reg,
+        overtime_hours: ot,
+        is_tuesday_work: isTue && (ed.status === "OVERTIME_WORK" || ot > 0),
+        remarks: ed.remarks || null,
+      });
+    }
+    return Array.from(byDate.values());
+  }, [attendance, selectedSheetWorker, sheetEdits]);
+
+  const sheetCalc = useMemo(() => {
+    if (!selectedSheetWorker) return null;
+    return calculateWorkerMonthSalary({
+      worker: selectedSheetWorker,
+      salaryMonth: targetMonth,
+      todayIst: todayDate,
+      attendance: sheetAttendanceMerged,
+      commonLeaves,
+    });
+  }, [selectedSheetWorker, targetMonth, todayDate, sheetAttendanceMerged, commonLeaves]);
+
+  const sheetSavedSalary = useMemo(
+    () =>
+      selectedSheetWorker
+        ? salaryRecords.find((s) => s.worker_id === selectedSheetWorker.id) ?? null
+        : null,
+    [salaryRecords, selectedSheetWorker]
+  );
+
+  function handleSaveWorkerSheet() {
+    if (!selectedSheetWorker || !sheetCalc) return;
+    const entriesToSave = Object.entries(sheetEdits).map(([dateStr, ed]) => {
+      const dow = new Date(`${dateStr}T00:00:00`).getDay();
+      const isTue = dow === (selectedSheetWorker.weekly_off_day ?? 2);
+      const ot = Number(ed.overtime_hours) || 0;
+      return {
+        worker_id: selectedSheetWorker.id,
+        attendance_date: dateStr,
+        status: ed.status,
+        regular_hours: Number(ed.regular_hours) || 0,
+        overtime_hours: ot,
+        is_tuesday_work: isTue && (ed.status === "OVERTIME_WORK" || ot > 0),
+        remarks: ed.remarks || null,
+      };
+    });
+
+    if (entriesToSave.length === 0) {
+      setOkMsg("No date changes pending in this worker sheet.");
+      return;
+    }
+
+    setErr(null);
+    setOkMsg(null);
+    startTransition(async () => {
+      const res = await saveBulkAttendanceAction({
+        attendance_date: `${targetMonth}-01`,
+        entries: entriesToSave,
+      });
+      if (!res.ok) {
+        setErr(res.error || "Failed to save worker attendance sheet.");
+        return;
+      }
+      setSheetEdits({});
+      setOkMsg(
+        `Saved ${entriesToSave.length} day(s) for ${selectedSheetWorker.full_name} (${targetMonth}). Click Generate / Recalculate Salaries to update A/C Payment.`
+      );
+      router.refresh();
+    });
+  }
 
   // 3. Overtime / Tuesday Work State
   const [editingOtEntry, setEditingOtEntry] = useState<WorkerAttendanceRow | null>(null);
@@ -612,16 +706,19 @@ export function HrmsClient({
     });
   }
 
-  // 5. Salary Edits State
+  // 5. Salary & AC Payment Edits State
   const [salEdits, setSalEdits] = useState<
     Record<
       string,
       {
         allowances_inr: string;
+        esic_inr: string;
         deductions_inr: string;
+        advance_balance_inr: string;
         payment_status: "DRAFT" | "APPROVED" | "PAID";
         payment_date: string;
         payment_ref: string;
+        notes: string;
       }
     >
   >({});
@@ -635,7 +732,8 @@ export function HrmsClient({
         setErr(res.error || "Failed to generate salaries.");
         return;
       }
-      setOkMsg(`Calculated & saved salary records for ${res.data?.count ?? 0} workers (${targetMonth}).`);
+      setSalEdits({});
+      setOkMsg(`Calculated & saved Daily-Basis salary records for ${res.data?.count ?? 0} workers (${targetMonth}).`);
       router.refresh();
     });
   }
@@ -649,16 +747,19 @@ export function HrmsClient({
         worker_id: r.worker_id,
         salary_month: r.salary_month,
         allowances_inr: Number(ed?.allowances_inr ?? r.allowances_inr) || 0,
+        esic_inr: Number(ed?.esic_inr ?? r.esic_inr) || 0,
         deductions_inr: Number(ed?.deductions_inr ?? r.deductions_inr) || 0,
+        advance_balance_inr: Number(ed?.advance_balance_inr ?? r.advance_balance_inr) || 0,
         payment_status: ed?.payment_status ?? r.payment_status,
         payment_date: (ed?.payment_date ?? r.payment_date) || null,
         payment_ref: (ed?.payment_ref ?? r.payment_ref) || null,
+        notes: (ed?.notes ?? r.notes) || null,
       });
       if (!res.ok) {
         setErr(res.error || "Failed to update salary record.");
         return;
       }
-      setOkMsg(`Updated salary record for ${r.worker?.full_name ?? "worker"}.`);
+      setOkMsg(`Updated payment details for ${r.worker?.full_name ?? "worker"}.`);
       router.refresh();
     });
   }
@@ -743,10 +844,11 @@ export function HrmsClient({
       <div className="flex flex-wrap gap-2">
         {[
           { id: "workers" as const, label: `Workers & Bank (${workers.length})`, icon: Users },
-          { id: "attendance" as const, label: "Attendance & Analysis", icon: BarChart3 },
+          { id: "attendance" as const, label: "Daily Attendance", icon: BarChart3 },
+          { id: "worker-sheet" as const, label: "Worker-Wise Sheet", icon: FileSpreadsheet },
           { id: "overtime" as const, label: `Overtime & Tuesday Work (${otEntries.length})`, icon: Clock },
           { id: "leaves" as const, label: `Common Leaves (${commonLeaves.length})`, icon: CalendarDays },
-          { id: "salary" as const, label: `Salary & Slips (${salaryRecords.length})`, icon: Wallet },
+          { id: "salary" as const, label: `A/C Payment & Slips (${salaryRecords.length})`, icon: Wallet },
         ].map((t) => {
           const Icon = t.icon;
           return (
@@ -842,13 +944,21 @@ export function HrmsClient({
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="font-semibold num">
-                        ₹{Number(w.base_salary_inr).toLocaleString("en-IN")} ({w.salary_type})
+                        ₹{Number(w.base_salary_inr).toLocaleString("en-IN")}{" "}
+                        <span className="text-[11px] font-normal text-slate-600">
+                          ({w.salary_type === "DAILY" ? "Per Day" : w.salary_type === "HOURLY" ? "Per Hr" : "Monthly"})
+                        </span>
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        Shift: {w.standard_shift_hours}h · OT:{" "}
-                        {w.overtime_rate_per_hour > 0
-                          ? `₹${w.overtime_rate_per_hour}/hr`
-                          : "Auto hourly"}
+                        {(() => {
+                          const { perDayRate, ratePerHour } = getWorkerRates(w, 30);
+                          return `₹${perDayRate.toFixed(0)}/day · ₹${ratePerHour.toFixed(2)}/hr`;
+                        })()}
+                        {w.esic_applicable && (
+                          <span className="ml-1.5 rounded bg-amber-50 border border-amber-200 px-1 text-[10px] text-amber-800">
+                            ESIC 0.75%
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="py-2.5 px-3">
@@ -913,6 +1023,35 @@ export function HrmsClient({
       {/* TAB 2: ATTENDANCE & ANALYSIS */}
       {tab === "attendance" && (
         <div className="space-y-5">
+          {/* Visual Attendance Dashboard */}
+          <AttendanceCharts
+            attDate={attDate}
+            targetMonth={targetMonth}
+            dailyEntries={activeWorkers.map((w) => {
+              const row = getWorkerAttRow(w);
+              const reg = Number(row.regular_hours) || 0;
+              const ot = Number(row.overtime_hours) || 0;
+              const { ratePerHour, otRatePerHour } = getWorkerRates(w, 30);
+              return {
+                worker: w,
+                status: row.status,
+                regularHours: reg,
+                overtimeHours: ot,
+                dayPay: reg * ratePerHour + ot * otRatePerHour,
+              };
+            })}
+            monthlyAnalysis={monthlyAnalysis}
+            onSelectDate={(dStr) => {
+              setAttDate(dStr);
+              setAttEdits({});
+            }}
+            onOpenWorkerSheet={(wId) => {
+              setSheetWorkerId(wId);
+              setSheetEdits({});
+              setTab("worker-sheet");
+            }}
+          />
+
           {/* Daily Attendance Marker */}
           <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
@@ -955,21 +1094,40 @@ export function HrmsClient({
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <th className="py-2 px-2.5">Worker</th>
                     <th className="py-2 px-2.5">Status</th>
+                    <th className="py-2 px-2.5 w-24">Total Hrs</th>
                     <th className="py-2 px-2.5 w-24">Reg. Hrs</th>
                     <th className="py-2 px-2.5 w-24">OT Hrs</th>
+                    <th className="py-2 px-2.5 text-right w-24">Day Pay (₹)</th>
                     <th className="py-2 px-2.5">Remarks</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {activeWorkers.map((w) => {
                     const row = getWorkerAttRow(w);
+                    const shift = Math.max(1, Number(w.standard_shift_hours || 8));
+                    const regVal = Number(row.regular_hours) || 0;
+                    const otVal = Number(row.overtime_hours) || 0;
+                    const totalVal = regVal + otVal;
+                    const { ratePerHour, otRatePerHour } = getWorkerRates(w, 30);
+                    const dayPay = regVal * ratePerHour + otVal * otRatePerHour;
                     const updateRow = (patch: Partial<typeof row>) =>
                       setAttEdits((prev) => ({
                         ...prev,
                         [w.id]: { ...row, ...patch },
                       }));
+                    const isWorkerOff = attDow === (w.weekly_off_day ?? 2);
+                    const isCommonLeaveRow = row.status === "COMMON_LEAVE" || Boolean(leaveOnAttDate);
                     return (
-                      <tr key={w.id}>
+                      <tr
+                        key={w.id}
+                        className={
+                          isCommonLeaveRow
+                            ? "bg-green-100/80"
+                            : isWorkerOff
+                              ? "bg-amber-100/70"
+                              : ""
+                        }
+                      >
                         <td className="py-1.5 px-2.5">
                           <span className="font-mono font-semibold">{w.worker_code}</span> ·{" "}
                           {w.full_name}
@@ -979,7 +1137,6 @@ export function HrmsClient({
                             value={row.status}
                             onChange={(e) => {
                               const st = e.target.value as AttStatus;
-                              const shift = Number(w.standard_shift_hours || 8);
                               updateRow({
                                 status: st,
                                 regular_hours:
@@ -990,6 +1147,7 @@ export function HrmsClient({
                                       : st === "COMMON_LEAVE"
                                         ? String(shift)
                                         : "0",
+                                overtime_hours: st === "ABSENT" || st === "WEEKLY_OFF" ? "0" : row.overtime_hours,
                               });
                             }}
                             className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
@@ -1001,6 +1159,40 @@ export function HrmsClient({
                             <option value="COMMON_LEAVE">Common Leave</option>
                             <option value="OVERTIME_WORK">Overtime / Tuesday Work</option>
                           </select>
+                        </td>
+                        <td className="py-1.5 px-2.5">
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0}
+                            max={24}
+                            value={totalVal}
+                            onChange={(e) => {
+                              const tot = Math.max(0, Math.min(24, Number(e.target.value) || 0));
+                              if (tot === 0) {
+                                updateRow({
+                                  status: isWorkerOff ? "WEEKLY_OFF" : "ABSENT",
+                                  regular_hours: "0",
+                                  overtime_hours: "0",
+                                });
+                              } else if (isWorkerOff) {
+                                updateRow({
+                                  status: "OVERTIME_WORK",
+                                  regular_hours: "0",
+                                  overtime_hours: String(tot),
+                                });
+                              } else {
+                                const newReg = Math.min(shift, tot);
+                                const newOt = Math.max(0, tot - shift);
+                                updateRow({
+                                  status: tot < shift * 0.75 ? "HALF_DAY" : "PRESENT",
+                                  regular_hours: String(newReg),
+                                  overtime_hours: String(newOt),
+                                });
+                              }
+                            }}
+                            className="w-20 rounded border border-blue-300 bg-blue-50/40 px-2 py-1 font-semibold num"
+                          />
                         </td>
                         <td className="py-1.5 px-2.5">
                           <input
@@ -1024,6 +1216,9 @@ export function HrmsClient({
                             className="w-20 rounded border border-slate-300 px-2 py-1"
                           />
                         </td>
+                        <td className="py-1.5 px-2.5 text-right font-semibold num text-emerald-700">
+                          ₹{dayPay.toFixed(2)}
+                        </td>
                         <td className="py-1.5 px-2.5">
                           <input
                             value={row.remarks}
@@ -1040,24 +1235,26 @@ export function HrmsClient({
             </div>
           </div>
 
-          {/* Monthly Attendance Analysis */}
+          {/* Monthly Attendance & Daily-Basis Earnings Summary */}
           <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
             <h3 className="text-sm font-bold text-slate-900">
-              Monthly Attendance Analysis ({targetMonth})
+              Monthly Attendance &amp; Daily-Basis Earnings Summary ({targetMonth})
             </h3>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase">
                     <th className="py-2 px-2.5">Worker</th>
+                    <th className="py-2 px-2.5 text-right">Per Day (₹)</th>
+                    <th className="py-2 px-2.5 text-right">Rate/Hr (₹)</th>
                     <th className="py-2 px-2.5 text-right">Present</th>
                     <th className="py-2 px-2.5 text-right">Half</th>
                     <th className="py-2 px-2.5 text-right">Absent</th>
-                    <th className="py-2 px-2.5 text-right">Tue Off</th>
-                    <th className="py-2 px-2.5 text-right">Common Leave</th>
                     <th className="py-2 px-2.5 text-right">Reg Hrs</th>
                     <th className="py-2 px-2.5 text-right">OT Hrs</th>
-                    <th className="py-2 px-2.5 text-right">Attendance %</th>
+                    <th className="py-2 px-2.5 text-right">Total Hrs</th>
+                    <th className="py-2 px-2.5 text-right">Earned (₹)</th>
+                    <th className="py-2 px-2.5 text-right">Sheet</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -1067,27 +1264,390 @@ export function HrmsClient({
                         <span className="font-mono">{m.worker.worker_code}</span> ·{" "}
                         {m.worker.full_name}
                       </td>
+                      <td className="py-2 px-2.5 text-right num">₹{m.perDayRate.toFixed(0)}</td>
+                      <td className="py-2 px-2.5 text-right num text-slate-600">
+                        ₹{m.ratePerHour.toFixed(2)}
+                      </td>
                       <td className="py-2 px-2.5 text-right num font-semibold text-emerald-700">
                         {m.present}
                       </td>
                       <td className="py-2 px-2.5 text-right num text-amber-700">{m.half}</td>
                       <td className="py-2 px-2.5 text-right num text-rose-700">{m.absent}</td>
-                      <td className="py-2 px-2.5 text-right num">{m.weeklyOff}</td>
-                      <td className="py-2 px-2.5 text-right num text-blue-700">{m.commonLeave}</td>
                       <td className="py-2 px-2.5 text-right num">{m.regHours.toFixed(1)}</td>
                       <td className="py-2 px-2.5 text-right num font-semibold text-indigo-700">
                         {m.otHours.toFixed(1)}
                       </td>
+                      <td className="py-2 px-2.5 text-right num font-bold text-slate-900">
+                        {m.totalHours.toFixed(1)}
+                      </td>
+                      <td className="py-2 px-2.5 text-right num font-bold text-emerald-700">
+                        ₹{Math.round(m.monthAmount).toLocaleString("en-IN")}
+                      </td>
                       <td className="py-2 px-2.5 text-right">
-                        <span className="inline-flex items-center gap-1.5 font-bold num">
-                          {m.pct}%
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSheetWorkerId(m.worker.id);
+                            setSheetEdits({});
+                            setTab("worker-sheet");
+                          }}
+                          className="rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                        >
+                          Open Sheet
+                        </button>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2B: WORKER-WISE ATTENDANCE & PAYMENT SHEET */}
+      {tab === "worker-sheet" && (
+        <div className="space-y-4">
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                    Select Worker Sheet
+                  </label>
+                  <select
+                    value={selectedSheetWorker?.id ?? ""}
+                    onChange={(e) => {
+                      setSheetWorkerId(e.target.value);
+                      setSheetEdits({});
+                    }}
+                    className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium min-w-[240px]"
+                  >
+                    {workers.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.worker_code} · {w.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {selectedSheetWorker && sheetCalc && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="rounded bg-slate-100 border border-slate-200 px-2.5 py-1">
+                      Per Day Rate: <strong className="num">₹{sheetCalc.perDayRate.toFixed(0)}</strong>
+                    </span>
+                    <span className="rounded bg-blue-50 border border-blue-200 px-2.5 py-1 text-blue-900">
+                      Rate / Hr: <strong className="num">₹{sheetCalc.ratePerHour.toFixed(3)}</strong>
+                    </span>
+                    <span className="rounded bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-emerald-900">
+                      Total Hrs: <strong className="num">{sheetCalc.totalWorkedHours.toFixed(1)}</strong>
+                    </span>
+                    <span className="rounded bg-amber-50 border border-amber-200 px-2.5 py-1 text-amber-900">
+                      ESIC: <strong>{selectedSheetWorker.esic_applicable ? "0.75%" : "N/A"}</strong>
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveWorkerSheet}
+                  disabled={isPending || Object.keys(sheetEdits).length === 0}
+                  className="rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {isPending
+                    ? "Saving..."
+                    : `Save Sheet Changes (${Object.keys(sheetEdits).length})`}
+                </button>
+                {sheetSavedSalary && (
+                  <button
+                    type="button"
+                    onClick={() => setPrintSlip(sheetSavedSalary)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> Print Date-Wise Slip
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {selectedSheetWorker && sheetCalc ? (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase">
+                        <th className="py-2 px-2.5">Date</th>
+                        <th className="py-2 px-2.5">Day</th>
+                        <th className="py-2 px-2.5">Status</th>
+                        <th className="py-2 px-2.5 w-28">Total Worked Hrs</th>
+                        <th className="py-2 px-2.5 w-24">Reg Hrs</th>
+                        <th className="py-2 px-2.5 w-24">OT Hrs</th>
+                        <th className="py-2 px-2.5 text-right">Day Earning (₹)</th>
+                        <th className="py-2 px-2.5">Remarks</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {sheetCalc.dailyRows.map((d) => {
+                        const edited = sheetEdits[d.dateStr];
+                        const statusVal: AttStatus =
+                          edited?.status ??
+                          (d.status === "UNMARKED"
+                            ? d.isWeeklyOffDay
+                              ? "WEEKLY_OFF"
+                              : "ABSENT"
+                            : d.status);
+                        const regStr = edited?.regular_hours ?? String(d.regularHours);
+                        const otStr = edited?.overtime_hours ?? String(d.overtimeHours);
+                        const remStr = edited?.remarks ?? (d.remarks ?? "");
+                        const shift = Math.max(
+                          1,
+                          Number(selectedSheetWorker.standard_shift_hours || 8)
+                        );
+                        const updateDay = (
+                          patch: Partial<{
+                            status: AttStatus;
+                            regular_hours: string;
+                            overtime_hours: string;
+                            remarks: string;
+                          }>
+                        ) =>
+                          setSheetEdits((prev) => ({
+                            ...prev,
+                            [d.dateStr]: {
+                              status: statusVal,
+                              regular_hours: regStr,
+                              overtime_hours: otStr,
+                              remarks: remStr,
+                              ...patch,
+                            },
+                          }));
+
+                        const isCommonLeaveRow = statusVal === "COMMON_LEAVE" || d.isCommonLeave;
+                        return (
+                          <tr
+                            key={d.dateStr}
+                            className={
+                              isCommonLeaveRow
+                                ? "bg-green-100/80"
+                                : d.isWeeklyOffDay || statusVal === "WEEKLY_OFF"
+                                  ? "bg-amber-100/70"
+                                  : "hover:bg-slate-50"
+                            }
+                          >
+                            <td className="py-1.5 px-2.5 font-mono font-medium text-slate-900">
+                              {d.dateStr}
+                            </td>
+                            <td className="py-1.5 px-2.5 font-medium">
+                              {d.dayShort}
+                              {isCommonLeaveRow ? (
+                                <span className="ml-1 rounded bg-green-200/90 px-1 py-0.2 text-[10px] text-green-900">
+                                  LEAVE
+                                </span>
+                              ) : (
+                                d.isWeeklyOffDay && (
+                                  <span className="ml-1 rounded bg-amber-200/80 px-1 py-0.2 text-[10px] text-amber-900">
+                                    OFF
+                                  </span>
+                                )
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <select
+                                value={statusVal}
+                                onChange={(e) => {
+                                  const st = e.target.value as AttStatus;
+                                  updateDay({
+                                    status: st,
+                                    regular_hours:
+                                      st === "PRESENT" || st === "COMMON_LEAVE"
+                                        ? String(shift)
+                                        : st === "HALF_DAY"
+                                          ? String(shift / 2)
+                                          : "0",
+                                    overtime_hours:
+                                      st === "ABSENT" || st === "WEEKLY_OFF" ? "0" : otStr,
+                                  });
+                                }}
+                                className={`rounded border px-2 py-1 text-xs ${isCommonLeaveRow
+                                  ? "border-green-400 bg-green-50 text-green-900 font-medium"
+                                  : d.isWeeklyOffDay || statusVal === "WEEKLY_OFF"
+                                    ? "border-amber-300 bg-amber-50 text-amber-900 font-medium"
+                                    : "border-slate-300 bg-white"
+                                  }`}
+                              >
+                                <option value="PRESENT">Present</option>
+                                <option value="HALF_DAY">Half Day</option>
+                                <option value="ABSENT">Absent</option>
+                                <option value="WEEKLY_OFF">Tuesday Off</option>
+                                <option value="COMMON_LEAVE">Common Leave</option>
+                                <option value="OVERTIME_WORK">Overtime / Off Work</option>
+                              </select>
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min={0}
+                                max={24}
+                                value={d.totalWorkedHours}
+                                onChange={(e) => {
+                                  const tot = Math.max(
+                                    0,
+                                    Math.min(24, Number(e.target.value) || 0)
+                                  );
+                                  if (tot === 0) {
+                                    updateDay({
+                                      status: d.isWeeklyOffDay ? "WEEKLY_OFF" : "ABSENT",
+                                      regular_hours: "0",
+                                      overtime_hours: "0",
+                                    });
+                                  } else if (d.isWeeklyOffDay) {
+                                    updateDay({
+                                      status: "OVERTIME_WORK",
+                                      regular_hours: "0",
+                                      overtime_hours: String(tot),
+                                    });
+                                  } else {
+                                    const newReg = Math.min(shift, tot);
+                                    const newOt = Math.max(0, tot - shift);
+                                    updateDay({
+                                      status: tot < shift * 0.75 ? "HALF_DAY" : "PRESENT",
+                                      regular_hours: String(newReg),
+                                      overtime_hours: String(newOt),
+                                    });
+                                  }
+                                }}
+                                className="w-24 rounded border border-blue-300 bg-white px-2 py-1 font-semibold num"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min={0}
+                                max={24}
+                                value={regStr}
+                                onChange={(e) => updateDay({ regular_hours: e.target.value })}
+                                className="w-20 rounded border border-slate-300 bg-white px-2 py-1 num"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min={0}
+                                max={24}
+                                value={otStr}
+                                onChange={(e) => updateDay({ overtime_hours: e.target.value })}
+                                className="w-20 rounded border border-slate-300 bg-white px-2 py-1 num"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5 text-right font-semibold num text-emerald-700">
+                              ₹{d.dayEarningInr.toFixed(2)}
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                value={remStr}
+                                onChange={(e) => updateDay({ remarks: e.target.value })}
+                                placeholder="Note"
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Bottom Calculation Summary Block (mirrors Excel rows 38-50) */}
+                {(() => {
+                  const allow = Number(sheetSavedSalary?.allowances_inr ?? 0);
+                  const actualAmt = sheetCalc.monthAmountInr + allow;
+                  const esicAmt = selectedSheetWorker.esic_applicable
+                    ? Number((actualAmt * 0.0075).toFixed(2))
+                    : Number(sheetSavedSalary?.esic_inr ?? 0);
+                  const deductAmt = Number(sheetSavedSalary?.deductions_inr ?? 0);
+                  const finalAmt = Math.max(0, Math.round(actualAmt - esicAmt - deductAmt));
+                  const advBal = Number(
+                    sheetSavedSalary?.advance_balance_inr ??
+                    selectedSheetWorker.advance_balance_inr ??
+                    0
+                  );
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 rounded-lg border border-slate-300 bg-slate-50 p-3 text-xs">
+                      <div className="rounded bg-white border border-slate-200 p-2.5">
+                        <div className="text-[11px] text-slate-500">TOTAL HRS</div>
+                        <div className="text-base font-bold num text-slate-900">
+                          {sheetCalc.totalWorkedHours.toFixed(1)} hrs
+                        </div>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 p-2.5">
+                        <div className="text-[11px] text-slate-500">PER DAY RATE</div>
+                        <div className="text-base font-bold num text-slate-900">
+                          ₹{sheetCalc.perDayRate.toFixed(0)}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 p-2.5">
+                        <div className="text-[11px] text-slate-500">RATE PER HRS</div>
+                        <div className="text-base font-bold num text-slate-900">
+                          ₹{sheetCalc.ratePerHour.toFixed(3)}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 p-2.5">
+                        <div className="text-[11px] text-slate-500">MONTH AMT.</div>
+                        <div className="text-base font-bold num text-blue-700">
+                          ₹{Math.round(sheetCalc.monthAmountInr).toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 p-2.5">
+                        <div className="text-[11px] text-slate-500">OLD BAL ADJ / ALLOW.</div>
+                        <div className="text-base font-bold num text-slate-900">
+                          ₹{allow.toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 p-2.5">
+                        <div className="text-[11px] text-slate-500">ACTUAL AMT</div>
+                        <div className="text-base font-bold num text-slate-900">
+                          ₹{Math.round(actualAmt).toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 p-2.5">
+                        <div className="text-[11px] text-slate-500">ESIC (0.75%)</div>
+                        <div className="text-base font-bold num text-amber-700">
+                          ₹{esicAmt.toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 p-2.5">
+                        <div className="text-[11px] text-slate-500">ADVANCE / LIGHT BILL</div>
+                        <div className="text-base font-bold num text-rose-700">
+                          ₹{deductAmt.toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                      <div className="rounded bg-emerald-50 border border-emerald-300 p-2.5">
+                        <div className="text-[11px] font-semibold text-emerald-800">
+                          FINAL AMOUNT (BANK)
+                        </div>
+                        <div className="text-base font-bold num text-emerald-700">
+                          ₹{finalAmt.toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 p-2.5">
+                        <div className="text-[11px] text-slate-500">ADVANCE BALANCE</div>
+                        <div className="text-base font-bold num text-slate-900">
+                          {advBal > 0 ? `₹${advBal.toLocaleString("en-IN")}` : "NIL"}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </>
+            ) : (
+              <div className="py-8 text-center text-slate-500">
+                Add workers first to view their Worker-Wise Attendance &amp; Payment Sheet.
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1382,157 +1942,316 @@ export function HrmsClient({
         </div>
       )}
 
-      {/* TAB 5: SALARY RECORDS & SLIPS */}
-      {tab === "salary" && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4">
-            <div className="text-xs text-slate-600">
-              Generate or recalculate monthly salaries for <strong>{targetMonth}</strong> from Attendance, Common Leaves, Tuesday Weekly Offs, and Hourly Overtime.
-            </div>
-            <button
-              type="button"
-              onClick={handleGenerateSalaries}
-              disabled={isPending || activeWorkers.length === 0}
-              className="rounded-md bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-            >
-              {isPending ? "Calculating..." : `Generate / Recalculate ${targetMonth} Salaries`}
-            </button>
-          </div>
+      {/* TAB 5: A/C PAYMENT DETAILS & DATE-WISE SLIPS */}
+      {tab === "salary" && (() => {
+        const totals = salaryRecords.reduce(
+          (acc, r) => {
+            const ed = salEdits[r.id];
+            const allow = Number(ed?.allowances_inr ?? r.allowances_inr) || 0;
+            const esic = Number(ed?.esic_inr ?? r.esic_inr) || 0;
+            const deduct = Number(ed?.deductions_inr ?? r.deductions_inr) || 0;
+            const advBal = Number(ed?.advance_balance_inr ?? r.advance_balance_inr) || 0;
+            const gross = Number(r.base_earned_inr) + Number(r.overtime_pay_inr) + allow;
+            const bankAmt = Math.max(0, Math.round(gross - esic - deduct));
+            return {
+              salary: acc.salary + gross,
+              advBalance: acc.advBalance + advBal,
+              esic: acc.esic + esic,
+              deduct: acc.deduct + deduct,
+              minusTotal: acc.minusTotal + esic + deduct,
+              bank: acc.bank + bankAmt,
+            };
+          },
+          { salary: 0, advBalance: 0, esic: 0, deduct: 0, minusTotal: 0, bank: 0 }
+        );
 
-          <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase">
-                  <th className="py-2.5 px-3">Worker</th>
-                  <th className="py-2.5 px-3 text-right">Paid Days</th>
-                  <th className="py-2.5 px-3 text-right">OT Hrs</th>
-                  <th className="py-2.5 px-3 text-right">Base (₹)</th>
-                  <th className="py-2.5 px-3 text-right">OT Pay (₹)</th>
-                  <th className="py-2.5 px-3">Allow. (₹)</th>
-                  <th className="py-2.5 px-3">Deduct. (₹)</th>
-                  <th className="py-2.5 px-3 text-right">Net Pay (₹)</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {salaryRecords.map((r) => {
-                  const ed = salEdits[r.id] ?? {
-                    allowances_inr: String(r.allowances_inr),
-                    deductions_inr: String(r.deductions_inr),
-                    payment_status: r.payment_status,
-                    payment_date: r.payment_date ?? "",
-                    payment_ref: r.payment_ref ?? "",
-                  };
-                  const setEd = (patch: Partial<typeof ed>) =>
-                    setSalEdits((prev) => ({ ...prev, [r.id]: { ...ed, ...patch } }));
-                  const paidDays =
-                    Number(r.present_days) +
-                    Number(r.half_days) * 0.5 +
-                    Number(r.common_leave_days) +
-                    Number(r.weekly_off_days);
-                  return (
-                    <tr key={r.id}>
-                      <td className="py-2 px-3">
-                        <div className="font-semibold text-slate-900">
-                          {r.worker?.full_name}
-                        </div>
-                        <div className="font-mono text-[11px] text-slate-500">
-                          {r.worker?.worker_code}
-                        </div>
-                      </td>
-                      <td className="py-2 px-3 text-right num">
-                        {paidDays}/{r.total_days_in_month}
-                      </td>
-                      <td className="py-2 px-3 text-right num text-indigo-700 font-semibold">
-                        {r.overtime_hours}
-                      </td>
-                      <td className="py-2 px-3 text-right num">
-                        {Number(r.base_earned_inr).toFixed(0)}
-                      </td>
-                      <td className="py-2 px-3 text-right num">
-                        {Number(r.overtime_pay_inr).toFixed(0)}
-                      </td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="number"
-                          min={0}
-                          value={ed.allowances_inr}
-                          onChange={(e) => setEd({ allowances_inr: e.target.value })}
-                          className="w-20 rounded border border-slate-300 px-1.5 py-1 text-right"
-                        />
-                      </td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="number"
-                          min={0}
-                          value={ed.deductions_inr}
-                          onChange={(e) => setEd({ deductions_inr: e.target.value })}
-                          className="w-20 rounded border border-slate-300 px-1.5 py-1 text-right"
-                        />
-                      </td>
-                      <td className="py-2 px-3 text-right num font-bold text-emerald-700">
-                        ₹{Number(r.net_payable_inr).toLocaleString("en-IN")}
-                      </td>
-                      <td className="py-2 px-3">
-                        <select
-                          value={ed.payment_status}
-                          onChange={(e) =>
-                            setEd({
-                              payment_status: e.target.value as "DRAFT" | "APPROVED" | "PAID",
-                            })
-                          }
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                        >
-                          <option value="DRAFT">DRAFT</option>
-                          <option value="APPROVED">APPROVED</option>
-                          <option value="PAID">PAID</option>
-                        </select>
-                      </td>
-                      <td className="py-2 px-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleSaveSalaryRow(r)}
-                            disabled={isPending}
-                            className="rounded bg-blue-50 border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4">
+              <div className="text-xs text-slate-600">
+                <strong>A/C Payment Details ({targetMonth})</strong> — Calculated on{" "}
+                <strong>Daily Basis</strong> (Per Day Rate ÷ Shift Hours × Total Worked Hours),
+                plus Allowances/Old Bal Adj, minus ESIC (0.75%) &amp; Advance/Deductions.
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {salaryRecords.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPrintAcSheet(true)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> Print A/C Payment Sheet
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleGenerateSalaries}
+                  disabled={isPending || activeWorkers.length === 0}
+                  className="rounded-md bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {isPending
+                    ? "Calculating..."
+                    : `Generate / Recalculate ${targetMonth} Salaries`}
+                </button>
+              </div>
+            </div>
+
+            {/* Monthly Payment Summary Cards */}
+            {salaryRecords.length > 0 && (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <div className="text-[11px] text-slate-500 uppercase">Total Gross Salary</div>
+                  <div className="text-lg font-bold num text-slate-900 mt-0.5">
+                    ₹{Math.round(totals.salary).toLocaleString("en-IN")}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <div className="text-[11px] text-slate-500 uppercase">Total Advance Balance</div>
+                  <div className="text-lg font-bold num text-amber-700 mt-0.5">
+                    ₹{Math.round(totals.advBalance).toLocaleString("en-IN")}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <div className="text-[11px] text-slate-500 uppercase">
+                    Total ESIC / Advance Minus
+                  </div>
+                  <div className="text-lg font-bold num text-rose-700 mt-0.5">
+                    ₹{Math.round(totals.minusTotal).toLocaleString("en-IN")}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
+                  <div className="text-[11px] text-emerald-800 font-semibold uppercase">
+                    Total Bank Transfer
+                  </div>
+                  <div className="text-lg font-bold num text-emerald-700 mt-0.5">
+                    ₹{totals.bank.toLocaleString("en-IN")}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+                    <th className="py-2.5 px-2.5">Name</th>
+                    <th className="py-2.5 px-2.5">A/C Name &amp; Bank</th>
+                    <th className="py-2.5 px-2.5">A/C No &amp; IFSC</th>
+                    <th className="py-2.5 px-2.5 text-right">Worked Hrs</th>
+                    <th className="py-2.5 px-2.5 text-right">Earned (₹)</th>
+                    <th className="py-2.5 px-2.5">Allow / Adj (₹)</th>
+                    <th className="py-2.5 px-2.5">Adv. Bal (₹)</th>
+                    <th className="py-2.5 px-2.5">ESIC (₹)</th>
+                    <th className="py-2.5 px-2.5">Adv / Deduct (₹)</th>
+                    <th className="py-2.5 px-2.5 text-right">Bank Transfer (₹)</th>
+                    <th className="py-2.5 px-2.5">Pay Date &amp; Status</th>
+                    <th className="py-2.5 px-2.5">Remarks / Adv Notes</th>
+                    <th className="py-2.5 px-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {salaryRecords.map((r) => {
+                    const ed = salEdits[r.id] ?? {
+                      allowances_inr: String(r.allowances_inr),
+                      esic_inr: String(r.esic_inr ?? 0),
+                      deductions_inr: String(r.deductions_inr),
+                      advance_balance_inr: String(r.advance_balance_inr ?? 0),
+                      payment_status: r.payment_status,
+                      payment_date: r.payment_date ?? "",
+                      payment_ref: r.payment_ref ?? "",
+                      notes: r.notes ?? "",
+                    };
+                    const setEd = (patch: Partial<typeof ed>) =>
+                      setSalEdits((prev) => ({ ...prev, [r.id]: { ...ed, ...patch } }));
+                    const totalHrs = Number(r.regular_hours || 0) + Number(r.overtime_hours || 0);
+                    const earnedGross = Number(r.base_earned_inr) + Number(r.overtime_pay_inr);
+                    const allowNum = Number(ed.allowances_inr) || 0;
+                    const esicNum = Number(ed.esic_inr) || 0;
+                    const deductNum = Number(ed.deductions_inr) || 0;
+                    const liveBankAmt = Math.max(
+                      0,
+                      Math.round(earnedGross + allowNum - esicNum - deductNum)
+                    );
+
+                    return (
+                      <tr key={r.id} className="hover:bg-slate-50/70">
+                        <td className="py-2 px-2.5 whitespace-nowrap">
+                          <div className="font-semibold text-slate-900">
+                            {r.worker?.full_name}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-500">
+                            {r.worker?.worker_code} · ₹{Number(r.per_day_rate_inr || 0).toFixed(0)}/day
+                          </div>
+                        </td>
+                        <td className="py-2 px-2.5">
+                          <div className="font-medium text-slate-800">
+                            {r.worker?.bank?.account_holder_name ?? "—"}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {r.worker?.bank
+                              ? `${r.worker.bank.bank_name}${r.worker.bank.branch_name ? ` (${r.worker.bank.branch_name})` : ""}`
+                              : "Cash / No Bank"}
+                          </div>
+                        </td>
+                        <td className="py-2 px-2.5 font-mono text-[11px]">
+                          <div className="text-slate-800">
+                            {r.worker?.bank?.account_number ?? "—"}
+                          </div>
+                          <div className="text-slate-500">
+                            {r.worker?.bank?.ifsc_code ?? "—"}
+                          </div>
+                        </td>
+                        <td className="py-2 px-2.5 text-right num whitespace-nowrap">
+                          <div className="font-semibold text-slate-900">
+                            {totalHrs.toFixed(1)} hrs
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            @ ₹{Number(r.rate_per_hour_inr || 0).toFixed(2)}/hr
+                          </div>
+                        </td>
+                        <td className="py-2 px-2.5 text-right num font-semibold text-slate-800">
+                          ₹{Math.round(earnedGross).toLocaleString("en-IN")}
+                        </td>
+                        <td className="py-2 px-2.5">
+                          <input
+                            type="number"
+                            min={0}
+                            value={ed.allowances_inr}
+                            onChange={(e) => setEd({ allowances_inr: e.target.value })}
+                            className="w-18 rounded border border-slate-300 px-1.5 py-1 text-right num"
+                          />
+                        </td>
+                        <td className="py-2 px-2.5">
+                          <input
+                            type="number"
+                            min={0}
+                            value={ed.advance_balance_inr}
+                            onChange={(e) => setEd({ advance_balance_inr: e.target.value })}
+                            className="w-20 rounded border border-slate-300 px-1.5 py-1 text-right num"
+                          />
+                        </td>
+                        <td className="py-2 px-2.5">
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={ed.esic_inr}
+                            onChange={(e) => setEd({ esic_inr: e.target.value })}
+                            className="w-18 rounded border border-slate-300 px-1.5 py-1 text-right num"
+                          />
+                        </td>
+                        <td className="py-2 px-2.5">
+                          <input
+                            type="number"
+                            min={0}
+                            value={ed.deductions_inr}
+                            onChange={(e) => setEd({ deductions_inr: e.target.value })}
+                            className="w-20 rounded border border-slate-300 px-1.5 py-1 text-right num"
+                          />
+                        </td>
+                        <td className="py-2 px-2.5 text-right num font-bold text-emerald-700 whitespace-nowrap">
+                          ₹{liveBankAmt.toLocaleString("en-IN")}
+                        </td>
+                        <td className="py-2 px-2.5 space-y-1">
+                          <input
+                            type="date"
+                            value={ed.payment_date}
+                            onChange={(e) => setEd({ payment_date: e.target.value })}
+                            className="w-32 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                          />
+                          <select
+                            value={ed.payment_status}
+                            onChange={(e) =>
+                              setEd({
+                                payment_status: e.target.value as "DRAFT" | "APPROVED" | "PAID",
+                              })
+                            }
+                            className="w-32 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
                           >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPrintSlip(r)}
-                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                          >
-                            <Printer className="h-3 w-3" /> Slip
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSalaryRow(r)}
-                            disabled={isPending}
-                            title="Delete Salary Record"
-                            className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
+                            <option value="DRAFT">DRAFT</option>
+                            <option value="APPROVED">APPROVED</option>
+                            <option value="PAID">PAID</option>
+                          </select>
+                        </td>
+                        <td className="py-2 px-2.5">
+                          <input
+                            value={ed.notes}
+                            onChange={(e) => setEd({ notes: e.target.value })}
+                            placeholder="e.g. ADV 10,000/- DT..."
+                            className="w-40 rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                          />
+                        </td>
+                        <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleSaveSalaryRow(r)}
+                              disabled={isPending}
+                              className="rounded bg-blue-50 border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPrintSlip(r)}
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                              title="Print Date-Wise Salary Slip"
+                            >
+                              <Printer className="h-3 w-3" /> Slip
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSalaryRow(r)}
+                              disabled={isPending}
+                              title="Delete Salary Record"
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {salaryRecords.length === 0 && (
+                    <tr>
+                      <td colSpan={13} className="py-8 text-center text-slate-500">
+                        No salary records generated for {targetMonth}. Click{" "}
+                        <strong>Generate / Recalculate</strong> above.
                       </td>
                     </tr>
-                  );
-                })}
-                {salaryRecords.length === 0 && (
-                  <tr>
-                    <td colSpan={10} className="py-8 text-center text-slate-500">
-                      No salary records generated for {targetMonth}. Click{" "}
-                      <strong>Generate / Recalculate</strong> above.
-                    </td>
-                  </tr>
+                  )}
+                </tbody>
+                {salaryRecords.length > 0 && (
+                  <tfoot>
+                    <tr className="bg-slate-100 border-t-2 border-slate-300 font-bold text-slate-900">
+                      <td colSpan={4} className="py-2.5 px-2.5 text-right">
+                        TOTAL ({salaryRecords.length} Workers):
+                      </td>
+                      <td colSpan={2} className="py-2.5 px-2.5 text-right num">
+                        ₹{Math.round(totals.salary).toLocaleString("en-IN")}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right num text-amber-800">
+                        ₹{Math.round(totals.advBalance).toLocaleString("en-IN")}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right num text-rose-700">
+                        ₹{totals.esic.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right num text-rose-700">
+                        ₹{Math.round(totals.deduct).toLocaleString("en-IN")}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right num text-emerald-700">
+                        ₹{totals.bank.toLocaleString("en-IN")}
+                      </td>
+                      <td colSpan={3} />
+                    </tr>
+                  </tfoot>
                 )}
-              </tbody>
-            </table>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* WORKER + BANK DETAILS MODAL */}
       {workerModalOpen && (
@@ -1885,66 +2604,120 @@ export function HrmsClient({
               </div>
             </div>
 
-            {/* Section 4: Salary & Shift Configuration */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Salary Type</label>
-                <select
-                  value={wForm.salary_type}
-                  onChange={(e) =>
-                    setWForm((p) => ({
-                      ...p,
-                      salary_type: e.target.value as "MONTHLY" | "DAILY" | "HOURLY",
-                    }))
-                  }
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                >
-                  <option value="MONTHLY">Monthly Salary</option>
-                  <option value="DAILY">Daily Wage</option>
-                  <option value="HOURLY">Hourly Wage</option>
-                </select>
+            {/* Section 4: Daily Basis Salary, ESIC & Advance Configuration */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800">
+                  Daily-Basis Salary, ESIC &amp; Advance Configuration
+                </span>
+                <span className="text-[11px] text-blue-700 font-medium">
+                  Computed Hourly Rate:{" "}
+                  <strong className="num">
+                    ₹
+                    {(() => {
+                      const base = Number(wForm.base_salary_inr) || 0;
+                      const shift = Math.max(1, Number(wForm.standard_shift_hours) || 8);
+                      if (wForm.salary_type === "HOURLY") return base.toFixed(2);
+                      if (wForm.salary_type === "MONTHLY") return (base / (30 * shift)).toFixed(2);
+                      return (base / shift).toFixed(2);
+                    })()}
+                    /hr
+                  </strong>
+                </span>
               </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Base Salary / Rate (₹)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={wForm.base_salary_inr}
-                  onChange={(e) => setWForm((p) => ({ ...p, base_salary_inr: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Shift Hours / Day</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={24}
-                  step="0.5"
-                  value={wForm.standard_shift_hours}
-                  onChange={(e) =>
-                    setWForm((p) => ({ ...p, standard_shift_hours: e.target.value }))
-                  }
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  OT Hourly Rate (₹/hr, 0=Auto)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={wForm.overtime_rate_per_hour}
-                  onChange={(e) =>
-                    setWForm((p) => ({ ...p, overtime_rate_per_hour: e.target.value }))
-                  }
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">Salary Basis</label>
+                  <select
+                    value={wForm.salary_type}
+                    onChange={(e) =>
+                      setWForm((p) => ({
+                        ...p,
+                        salary_type: e.target.value as "DAILY" | "HOURLY" | "MONTHLY",
+                      }))
+                    }
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                  >
+                    <option value="DAILY">Daily Basis (Per Day ₹)</option>
+                    <option value="HOURLY">Hourly Wage (₹/hr)</option>
+                    <option value="MONTHLY">Legacy Monthly (₹)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">
+                    {wForm.salary_type === "HOURLY"
+                      ? "Hourly Rate (₹/hr)"
+                      : wForm.salary_type === "MONTHLY"
+                        ? "Monthly Base (₹)"
+                        : "Per Day Rate (₹)"}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={wForm.base_salary_inr}
+                    onChange={(e) => setWForm((p) => ({ ...p, base_salary_inr: e.target.value }))}
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">
+                    Shift Hours / Day
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={24}
+                    step="0.5"
+                    value={wForm.standard_shift_hours}
+                    onChange={(e) =>
+                      setWForm((p) => ({ ...p, standard_shift_hours: e.target.value }))
+                    }
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">
+                    OT Rate (₹/hr, 0=Auto)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={wForm.overtime_rate_per_hour}
+                    onChange={(e) =>
+                      setWForm((p) => ({ ...p, overtime_rate_per_hour: e.target.value }))
+                    }
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">
+                    Advance Balance (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={wForm.advance_balance_inr}
+                    onChange={(e) =>
+                      setWForm((p) => ({ ...p, advance_balance_inr: e.target.value }))
+                    }
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 num"
+                  />
+                </div>
+                <div className="flex items-end pb-1.5">
+                  <label className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={wForm.esic_applicable}
+                      onChange={(e) =>
+                        setWForm((p) => ({ ...p, esic_applicable: e.target.checked }))
+                      }
+                    />
+                    ESIC (0.75%)
+                  </label>
+                </div>
               </div>
             </div>
 
@@ -2150,11 +2923,10 @@ export function HrmsClient({
                 </div>
                 <div className="flex items-start sm:justify-end">
                   <span
-                    className={`rounded px-2 py-0.5 text-[11px] font-semibold border ${
-                      viewingWorker.is_active
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                        : "bg-slate-200 text-slate-700 border-slate-300"
-                    }`}
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold border ${viewingWorker.is_active
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-slate-200 text-slate-700 border-slate-300"
+                      }`}
                   >
                     {viewingWorker.is_active ? "ACTIVE" : "INACTIVE"}
                   </span>
@@ -2297,19 +3069,25 @@ export function HrmsClient({
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                   <div>
-                    <div className="text-[11px] text-slate-500">Salary Type</div>
-                    <div className="font-medium text-slate-900">{viewingWorker.salary_type}</div>
+                    <div className="text-[11px] text-slate-500">Salary Basis</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.salary_type === "DAILY"
+                        ? "Daily Basis"
+                        : viewingWorker.salary_type === "HOURLY"
+                          ? "Hourly"
+                          : "Monthly"}
+                    </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-slate-500">Base Salary / Rate</div>
+                    <div className="text-[11px] text-slate-500">Per Day / Base Rate</div>
                     <div className="font-semibold num text-slate-900">
                       ₹{Number(viewingWorker.base_salary_inr).toLocaleString("en-IN")}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-slate-500">Weekly Off</div>
-                    <div className="font-medium text-slate-900">
-                      {DAY_NAMES[viewingWorker.weekly_off_day ?? 2]}
+                    <div className="text-[11px] text-slate-500">Rate / Hour</div>
+                    <div className="font-medium num text-slate-900">
+                      ₹{getWorkerRates(viewingWorker, 30).ratePerHour.toFixed(2)}/hr
                     </div>
                   </div>
                   <div>
@@ -2318,12 +3096,18 @@ export function HrmsClient({
                       {viewingWorker.standard_shift_hours} hrs
                     </div>
                   </div>
-                  <div className="col-span-2">
-                    <div className="text-[11px] text-slate-500">Overtime Rate</div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">ESIC (0.75%)</div>
                     <div className="font-medium text-slate-900">
-                      {viewingWorker.overtime_rate_per_hour > 0
-                        ? `₹${viewingWorker.overtime_rate_per_hour}/hr`
-                        : "Auto hourly"}
+                      {viewingWorker.esic_applicable ? "Applicable (0.75%)" : "No"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Advance Balance</div>
+                    <div className="font-medium num text-slate-900">
+                      {viewingWorker.advance_balance_inr > 0
+                        ? `₹${Number(viewingWorker.advance_balance_inr).toLocaleString("en-IN")}`
+                        : "NIL"}
                     </div>
                   </div>
                 </div>
@@ -2403,148 +3187,442 @@ export function HrmsClient({
         </div>
       )}
 
-      {/* PRINTABLE A4 SALARY SLIP */}
+      {/* DELETE WORKER CONFIRMATION MODAL */}
+      {deletingWorker && (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-center justify-center"
+          onClick={() => !isPending && setDeletingWorker(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="h-9 w-9 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900">Delete Worker?</h3>
+                <p className="text-slate-600 leading-relaxed">
+                  Are you sure you want to delete{" "}
+                  <strong className="text-slate-900">{deletingWorker.full_name}</strong>{" "}
+                  (<span className="font-mono">{deletingWorker.worker_code}</span>)? This will
+                  permanently remove their worker profile, bank details, and related records.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={() => setDeletingWorker(null)}
+                className="rounded border border-slate-300 bg-white px-3.5 py-2 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={confirmDeleteWorker}
+                className="inline-flex items-center gap-1.5 rounded bg-rose-600 px-3.5 py-2 font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {isPending ? "Deleting..." : "Confirm Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PRINTABLE A4 DATE-WISE WORKER SALARY SLIP */}
       <PrintFrame
         open={Boolean(printSlip)}
         title={`Salary Slip — ${printSlip?.worker?.full_name ?? ""} (${printSlip?.salary_month ?? ""})`}
         onClose={() => setPrintSlip(null)}
       >
-        {printSlip && (
-          <div className="min-h-[272mm] flex flex-col justify-between text-xs border-2 border-slate-700 p-5">
-            <div className="space-y-4">
-              <div className="text-center border-b border-slate-600 pb-3">
-                <div className="text-lg font-bold uppercase tracking-wide">
-                  M/S JAI ENGINEERING AND REPAIRING WORKS
+        {printSlip && (() => {
+          const slipWorker: WorkerRow | null =
+            printSlip.worker ??
+            workers.find((w) => w.id === printSlip.worker_id) ??
+            null;
+          const slipCalc = slipWorker
+            ? calculateWorkerMonthSalary({
+              worker: slipWorker,
+              salaryMonth: printSlip.salary_month,
+              todayIst: todayDate,
+              attendance,
+              commonLeaves,
+            })
+            : null;
+          const rows = slipCalc?.dailyRows ?? [];
+          const splitAt = Math.ceil(rows.length / 2);
+          const leftRows = rows.slice(0, splitAt);
+          const rightRows = rows.slice(splitAt);
+          const totalWorkedHrs =
+            Number(printSlip.regular_hours || 0) + Number(printSlip.overtime_hours || 0);
+          const grossMonthAmt =
+            Number(printSlip.base_earned_inr) + Number(printSlip.overtime_pay_inr);
+          const actualAmt = grossMonthAmt + Number(printSlip.allowances_inr || 0);
+          const esicAmt = Number(printSlip.esic_inr || 0);
+          const advDeduct = Number(printSlip.deductions_inr || 0);
+          const advBal = Number(printSlip.advance_balance_inr || 0);
+
+          const statusCode = (st: string) => {
+            if (st === "PRESENT") return "P";
+            if (st === "HALF_DAY") return "HD";
+            if (st === "ABSENT") return "AB";
+            if (st === "WEEKLY_OFF") return "WO";
+            if (st === "COMMON_LEAVE") return "CL";
+            if (st === "OVERTIME_WORK") return "OT";
+            return "—";
+          };
+
+          const renderDateHalfTable = (halfRows: typeof rows) => (
+            <table className="w-full border-collapse border border-slate-500 text-[10px]">
+              <thead>
+                <tr className="bg-slate-100">
+                  <th className="border border-slate-500 px-1 py-0.5 text-left">Date</th>
+                  <th className="border border-slate-500 px-1 py-0.5 text-center">Day</th>
+                  <th className="border border-slate-500 px-1 py-0.5 text-center">St</th>
+                  <th className="border border-slate-500 px-1 py-0.5 text-right">Reg</th>
+                  <th className="border border-slate-500 px-1 py-0.5 text-right">OT</th>
+                  <th className="border border-slate-500 px-1 py-0.5 text-right">Tot</th>
+                </tr>
+              </thead>
+              <tbody>
+                {halfRows.map((d) => (
+                  <tr
+                    key={d.dateStr}
+                    className={
+                      d.status === "COMMON_LEAVE" || d.isCommonLeave
+                        ? "bg-green-50"
+                        : d.isWeeklyOffDay
+                          ? "bg-amber-50"
+                          : ""
+                    }
+                  >
+                    <td className="border border-slate-400 px-1 py-0.5 font-mono">
+                      {d.dateStr.slice(8)}/{d.dateStr.slice(5, 7)}
+                    </td>
+                    <td className="border border-slate-400 px-1 py-0.5 text-center">
+                      {d.dayShort}
+                    </td>
+                    <td className="border border-slate-400 px-1 py-0.5 text-center font-semibold">
+                      {statusCode(d.status)}
+                    </td>
+                    <td className="border border-slate-400 px-1 py-0.5 text-right num">
+                      {d.regularHours}
+                    </td>
+                    <td className="border border-slate-400 px-1 py-0.5 text-right num">
+                      {d.overtimeHours}
+                    </td>
+                    <td className="border border-slate-400 px-1 py-0.5 text-right num font-semibold">
+                      {d.totalWorkedHours}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          );
+
+          return (
+            <div className="min-h-[272mm] flex flex-col justify-between text-xs border-2 border-slate-700 p-4">
+              <div className="space-y-3">
+                <div className="text-center border-b border-slate-600 pb-2">
+                  <div className="text-base font-bold uppercase tracking-wide">
+                    M/S JAI ENGINEERING AND REPAIRING WORKS
+                  </div>
+                  <div className="text-[10px]">
+                    Gat No. 505, A/Post Palshi, Shirwal, Tal - Khandala, Dist - Satara - 412801
+                  </div>
+                  <div className="mt-1 font-bold text-xs underline uppercase">
+                    DATE-WISE SALARY SLIP — {printSlip.salary_month}
+                  </div>
                 </div>
-                <div className="text-[11px]">
-                  Gat No. 505, A/Post Palshi, Shirwal, Tal - Khandala, Dist - Satara - 412801
+
+                <div className="grid grid-cols-2 border border-slate-600 text-[10.5px]">
+                  <div className="p-2 border-r border-slate-600 space-y-0.5">
+                    <div>
+                      Employee Name: <strong>{slipWorker?.full_name}</strong>
+                    </div>
+                    <div>
+                      Worker Code:{" "}
+                      <strong className="font-mono">{slipWorker?.worker_code}</strong> ·{" "}
+                      <span>{slipWorker?.designation}</span>
+                    </div>
+                    <div>
+                      Per Day Rate:{" "}
+                      <strong className="num">
+                        ₹{Number(printSlip.per_day_rate_inr || slipCalc?.perDayRate || 0).toFixed(0)}
+                      </strong>{" "}
+                      · Rate/Hr:{" "}
+                      <strong className="num">
+                        ₹{Number(printSlip.rate_per_hour_inr || slipCalc?.ratePerHour || 0).toFixed(2)}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="p-2 space-y-0.5">
+                    <div>
+                      Bank: <strong>{slipWorker?.bank?.bank_name ?? "Cash / N/A"}</strong> (
+                      {slipWorker?.bank?.account_type ?? "SAVING"})
+                    </div>
+                    <div>
+                      A/C No.:{" "}
+                      <strong className="font-mono">
+                        {slipWorker?.bank?.account_number ?? "—"}
+                      </strong>{" "}
+                      · IFSC:{" "}
+                      <strong className="font-mono">
+                        {slipWorker?.bank?.ifsc_code ?? "—"}
+                      </strong>
+                    </div>
+                    <div>
+                      Status: <strong>{printSlip.payment_status}</strong>
+                      {printSlip.payment_date ? ` · Paid Date: ${printSlip.payment_date}` : ""}
+                    </div>
+                  </div>
                 </div>
-                <div className="mt-2 font-bold text-sm underline uppercase">
-                  SALARY SLIP — {printSlip.salary_month}
+
+                {/* Date-Wise Attendance & Earnings Breakdown */}
+                <div>
+                  <div className="flex items-center justify-between text-[10px] font-semibold uppercase text-slate-700 mb-1">
+                    <span>Date-Wise Working Hours &amp; Daily Wage Breakdown</span>
+                    <span>P=Present · HD=Half · AB=Absent · WO=Tue Off · CL=Leave · OT=Extra</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 items-start">
+                    {renderDateHalfTable(leftRows)}
+                    {renderDateHalfTable(rightRows)}
+                  </div>
+                </div>
+
+                {/* Summary Counts & Earnings / Deductions */}
+                <table className="w-full border-collapse border border-slate-600 text-[11px]">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th className="border border-slate-600 p-1.5 text-left">Earnings Summary</th>
+                      <th className="border border-slate-600 p-1.5 text-right w-28">Amount (₹)</th>
+                      <th className="border border-slate-600 p-1.5 text-left">
+                        Deductions &amp; Advance
+                      </th>
+                      <th className="border border-slate-600 p-1.5 text-right w-28">Amount (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="border border-slate-600 p-1.5">
+                        Regular Hours ({printSlip.regular_hours} hrs)
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        {Number(printSlip.base_earned_inr).toFixed(2)}
+                      </td>
+                      <td className="border border-slate-600 p-1.5">ESIC (0.75%)</td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        {esicAmt.toFixed(2)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-600 p-1.5">
+                        Overtime / Extra Hours ({printSlip.overtime_hours} hrs)
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        {Number(printSlip.overtime_pay_inr).toFixed(2)}
+                      </td>
+                      <td className="border border-slate-600 p-1.5">
+                        Advance / Light Bill / Deductions
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        {advDeduct.toFixed(2)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-600 p-1.5">
+                        Allowances / Old Balance Adj. (Total Hrs: {totalWorkedHrs.toFixed(1)})
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        {Number(printSlip.allowances_inr).toFixed(2)}
+                      </td>
+                      <td className="border border-slate-600 p-1.5">
+                        Running Advance Balance (Info)
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num font-semibold">
+                        {advBal > 0 ? `₹${advBal.toLocaleString("en-IN")}` : "NIL"}
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50 font-semibold">
+                      <td className="border border-slate-600 p-1.5">
+                        Actual Gross (Month Amt + Adj)
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        {actualAmt.toFixed(2)}
+                      </td>
+                      <td className="border border-slate-600 p-1.5">Total Minus (ESIC + Adv)</td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        {(esicAmt + advDeduct).toFixed(2)}
+                      </td>
+                    </tr>
+                    <tr className="bg-emerald-50 font-bold">
+                      <td colSpan={3} className="border border-slate-600 p-2 text-right">
+                        NET PAYABLE / BANK TRANSFER (FINAL AMOUNT)
+                      </td>
+                      <td className="border border-slate-600 p-2 text-right num text-sm">
+                        ₹{Number(printSlip.net_payable_inr).toLocaleString("en-IN")}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div className="flex flex-wrap justify-between gap-2 text-[10.5px]">
+                  <div className="font-semibold">
+                    In Words: {inrAmountToWords(Number(printSlip.net_payable_inr))}
+                  </div>
+                  {printSlip.notes && (
+                    <div className="text-slate-700">Remarks: {printSlip.notes}</div>
+                  )}
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 border border-slate-600 text-[11px]">
-                <div className="p-2.5 border-r border-slate-600 space-y-1">
-                  <div>
-                    Employee Name: <strong>{printSlip.worker?.full_name}</strong>
-                  </div>
-                  <div>
-                    Worker Code: <strong className="font-mono">{printSlip.worker?.worker_code}</strong>
-                  </div>
-                  <div>
-                    Designation: <strong>{printSlip.worker?.designation}</strong>
-                  </div>
-                  <div>Machine: {printSlip.worker?.assigned_machine ?? "—"}</div>
-                </div>
-                <div className="p-2.5 space-y-1">
-                  <div>
-                    Bank: <strong>{printSlip.worker?.bank?.bank_name ?? "Cash / N/A"}</strong>
-                  </div>
-                  <div>
-                    A/C No.:{" "}
-                    <strong className="font-mono">
-                      {printSlip.worker?.bank?.account_number ?? "—"}
-                    </strong>
-                  </div>
-                  <div>
-                    IFSC:{" "}
-                    <strong className="font-mono">
-                      {printSlip.worker?.bank?.ifsc_code ?? "—"}
-                    </strong>
-                  </div>
-                  <div>
-                    Status: <strong>{printSlip.payment_status}</strong>
-                  </div>
-                </div>
-              </div>
-
-              <table className="w-full border-collapse border border-slate-600 text-[11px]">
-                <thead>
-                  <tr className="bg-slate-100">
-                    <th className="border border-slate-600 p-1.5">Total Days</th>
-                    <th className="border border-slate-600 p-1.5">Present</th>
-                    <th className="border border-slate-600 p-1.5">Half Day</th>
-                    <th className="border border-slate-600 p-1.5">Absent</th>
-                    <th className="border border-slate-600 p-1.5">Tue Weekly Off</th>
-                    <th className="border border-slate-600 p-1.5">Common Leave</th>
-                    <th className="border border-slate-600 p-1.5">OT Hours</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr className="text-center font-semibold">
-                    <td className="border border-slate-600 p-1.5">{printSlip.total_days_in_month}</td>
-                    <td className="border border-slate-600 p-1.5">{printSlip.present_days}</td>
-                    <td className="border border-slate-600 p-1.5">{printSlip.half_days}</td>
-                    <td className="border border-slate-600 p-1.5">{printSlip.absent_days}</td>
-                    <td className="border border-slate-600 p-1.5">{printSlip.weekly_off_days}</td>
-                    <td className="border border-slate-600 p-1.5">{printSlip.common_leave_days}</td>
-                    <td className="border border-slate-600 p-1.5">{printSlip.overtime_hours} hrs</td>
-                  </tr>
-                </tbody>
-              </table>
-
-              <table className="w-full border-collapse border border-slate-600 text-xs">
-                <thead>
-                  <tr className="bg-slate-100">
-                    <th className="border border-slate-600 p-2 text-left">Earnings</th>
-                    <th className="border border-slate-600 p-2 text-right w-32">Amount (₹)</th>
-                    <th className="border border-slate-600 p-2 text-left">Deductions</th>
-                    <th className="border border-slate-600 p-2 text-right w-32">Amount (₹)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td className="border border-slate-600 p-2">Base Earned Salary</td>
-                    <td className="border border-slate-600 p-2 text-right num">
-                      {Number(printSlip.base_earned_inr).toFixed(2)}
-                    </td>
-                    <td className="border border-slate-600 p-2">Advance / Deductions</td>
-                    <td className="border border-slate-600 p-2 text-right num">
-                      {Number(printSlip.deductions_inr).toFixed(2)}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-slate-600 p-2">
-                      Overtime / Tuesday Work ({printSlip.overtime_hours} hrs)
-                    </td>
-                    <td className="border border-slate-600 p-2 text-right num">
-                      {Number(printSlip.overtime_pay_inr).toFixed(2)}
-                    </td>
-                    <td className="border border-slate-600 p-2">&nbsp;</td>
-                    <td className="border border-slate-600 p-2">&nbsp;</td>
-                  </tr>
-                  <tr>
-                    <td className="border border-slate-600 p-2">Allowances / Bonus</td>
-                    <td className="border border-slate-600 p-2 text-right num">
-                      {Number(printSlip.allowances_inr).toFixed(2)}
-                    </td>
-                    <td className="border border-slate-600 p-2">&nbsp;</td>
-                    <td className="border border-slate-600 p-2">&nbsp;</td>
-                  </tr>
-                  <tr className="bg-slate-50 font-bold">
-                    <td colSpan={3} className="border border-slate-600 p-2.5 text-right">
-                      NET PAYABLE SALARY
-                    </td>
-                    <td className="border border-slate-600 p-2.5 text-right num text-sm">
-                      ₹{Number(printSlip.net_payable_inr).toLocaleString("en-IN")}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-
-              <div className="text-[11px] font-semibold">
-                In Words: {inrAmountToWords(Number(printSlip.net_payable_inr))}
+              <div className="flex justify-between items-end pt-5 border-t border-slate-400 text-[10.5px] font-semibold">
+                <div>Employee Signature</div>
+                <CompanyStamp label="HR / Accounts" />
+                <div>For JAI ENGINEERING &amp; REPAIRING WORKS</div>
               </div>
             </div>
+          );
+        })()}
+      </PrintFrame>
 
-            <div className="flex justify-between items-end pt-8 border-t border-slate-400 text-[11px] font-semibold">
-              <div>Employee Signature</div>
-              <CompanyStamp label="HR / Accounts" />
-              <div>For JAI ENGINEERING &amp; REPAIRING WORKS</div>
+      {/* PRINTABLE A4 A/C PAYMENT DETAILS SHEET */}
+      <PrintFrame
+        open={printAcSheet}
+        title={`A/C Payment Details — ${targetMonth}`}
+        onClose={() => setPrintAcSheet(false)}
+      >
+        {printAcSheet && (() => {
+          const grandTotals = salaryRecords.reduce(
+            (acc, r) => {
+              const gross =
+                Number(r.base_earned_inr) +
+                Number(r.overtime_pay_inr) +
+                Number(r.allowances_inr);
+              const esic = Number(r.esic_inr || 0);
+              const ded = Number(r.deductions_inr || 0);
+              return {
+                salary: acc.salary + gross,
+                advBal: acc.advBal + Number(r.advance_balance_inr || 0),
+                minus: acc.minus + esic + ded,
+                bank: acc.bank + Number(r.net_payable_inr || 0),
+              };
+            },
+            { salary: 0, advBal: 0, minus: 0, bank: 0 }
+          );
+
+          return (
+            <div className="min-h-[272mm] flex flex-col justify-between text-[10px] border-2 border-slate-700 p-4">
+              <div className="space-y-3">
+                <div className="text-center border-b border-slate-600 pb-2">
+                  <div className="text-base font-bold uppercase tracking-wide">
+                    M/S JAI ENGINEERING AND REPAIRING WORKS
+                  </div>
+                  <div className="text-[10px]">
+                    Gat No. 505, A/Post Palshi, Shirwal, Tal - Khandala, Dist - Satara - 412801
+                  </div>
+                  <div className="mt-1 font-bold text-xs underline uppercase">
+                    A/C PAYMENT DETAILS — {targetMonth}
+                  </div>
+                </div>
+
+                <table className="w-full border-collapse border border-slate-600 text-[9.5px]">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th className="border border-slate-600 p-1 text-center">Sr</th>
+                      <th className="border border-slate-600 p-1 text-left">Name</th>
+                      <th className="border border-slate-600 p-1 text-left">A/C Name</th>
+                      <th className="border border-slate-600 p-1 text-left">A/C No &amp; IFSC</th>
+                      <th className="border border-slate-600 p-1 text-left">Bank / Branch</th>
+                      <th className="border border-slate-600 p-1 text-right">Salary (₹)</th>
+                      <th className="border border-slate-600 p-1 text-right">Adv. Bal</th>
+                      <th className="border border-slate-600 p-1 text-right">Adv/ESIC Minus</th>
+                      <th className="border border-slate-600 p-1 text-right">Bank (₹)</th>
+                      <th className="border border-slate-600 p-1 text-center">Pay Date</th>
+                      <th className="border border-slate-600 p-1 text-left">Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {salaryRecords.map((r, idx) => {
+                      const gross =
+                        Number(r.base_earned_inr) +
+                        Number(r.overtime_pay_inr) +
+                        Number(r.allowances_inr);
+                      const minus = Number(r.esic_inr || 0) + Number(r.deductions_inr || 0);
+                      const advBal = Number(r.advance_balance_inr || 0);
+                      return (
+                        <tr key={r.id}>
+                          <td className="border border-slate-500 p-1 text-center">{idx + 1}</td>
+                          <td className="border border-slate-500 p-1 font-semibold">
+                            {r.worker?.full_name}
+                          </td>
+                          <td className="border border-slate-500 p-1">
+                            {r.worker?.bank?.account_holder_name ?? "—"}
+                          </td>
+                          <td className="border border-slate-500 p-1 font-mono">
+                            <div>{r.worker?.bank?.account_number ?? "—"}</div>
+                            <div>{r.worker?.bank?.ifsc_code ?? "—"}</div>
+                          </td>
+                          <td className="border border-slate-500 p-1">
+                            {r.worker?.bank
+                              ? `${r.worker.bank.bank_name}${r.worker.bank.branch_name ? ` - ${r.worker.bank.branch_name}` : ""}`
+                              : "Cash"}
+                          </td>
+                          <td className="border border-slate-500 p-1 text-right num">
+                            {Math.round(gross).toLocaleString("en-IN")}
+                          </td>
+                          <td className="border border-slate-500 p-1 text-right num">
+                            {advBal > 0 ? advBal.toLocaleString("en-IN") : "NIL"}
+                          </td>
+                          <td className="border border-slate-500 p-1 text-right num">
+                            {minus.toFixed(0)}
+                          </td>
+                          <td className="border border-slate-500 p-1 text-right num font-bold">
+                            {Number(r.net_payable_inr).toLocaleString("en-IN")}
+                          </td>
+                          <td className="border border-slate-500 p-1 text-center font-mono">
+                            {r.payment_date ?? "—"}
+                          </td>
+                          <td className="border border-slate-500 p-1">{r.notes ?? ""}</td>
+                        </tr>
+                      );
+                    })}
+                    <tr className="bg-slate-100 font-bold">
+                      <td colSpan={5} className="border border-slate-600 p-1.5 text-right">
+                        TOTAL
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        ₹{Math.round(grandTotals.salary).toLocaleString("en-IN")}
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        ₹{Math.round(grandTotals.advBal).toLocaleString("en-IN")}
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        ₹{Math.round(grandTotals.minus).toLocaleString("en-IN")}
+                      </td>
+                      <td className="border border-slate-600 p-1.5 text-right num">
+                        ₹{Math.round(grandTotals.bank).toLocaleString("en-IN")}
+                      </td>
+                      <td colSpan={2} className="border border-slate-600 p-1.5" />
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex justify-between items-end pt-6 border-t border-slate-400 text-[10.5px] font-semibold">
+                <div>Prepared By (Accounts)</div>
+                <CompanyStamp label="Authorized Signatory" />
+                <div>For JAI ENGINEERING &amp; REPAIRING WORKS</div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </PrintFrame>
     </div>
   );

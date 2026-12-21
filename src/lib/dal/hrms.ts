@@ -1,7 +1,10 @@
 import "server-only";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
-import { decodeWorkerNotesAndExtra } from "@/lib/utils/worker-extra";
+import {
+  decodeSalaryNotesAndExtra,
+  decodeWorkerNotesAndExtra,
+} from "@/lib/utils/worker-extra";
 
 export interface WorkerBankRow {
   id: string;
@@ -41,6 +44,8 @@ export interface WorkerRow {
   standard_shift_hours: number;
   overtime_rate_per_hour: number;
   weekly_off_day: number;
+  esic_applicable: boolean;
+  advance_balance_inr: number;
   is_active: boolean;
   notes: string | null;
   bank?: WorkerBankRow | null;
@@ -83,10 +88,14 @@ export interface WorkerSalaryRecordRow {
   common_leave_days: number;
   regular_hours: number;
   overtime_hours: number;
+  per_day_rate_inr: number;
+  rate_per_hour_inr: number;
   base_earned_inr: number;
   overtime_pay_inr: number;
   allowances_inr: number;
+  esic_inr: number;
   deductions_inr: number;
+  advance_balance_inr: number;
   net_payable_inr: number;
   payment_status: "DRAFT" | "APPROVED" | "PAID";
   payment_date: string | null;
@@ -210,29 +219,66 @@ export async function getHrmsDashboardData(monthStr?: string) {
         .order("created_at", { ascending: false }),
     ]);
 
-  const normalizedWorkers = ((workers ?? []) as unknown as (WorkerRow & {
-    bank?: WorkerBankRow | WorkerBankRow[] | null;
-  })[]).map((w) => {
-    const rawBank = Array.isArray(w.bank) ? (w.bank[0] ?? null) : (w.bank ?? null);
-    const { notes: cleanNotes, extra } = decodeWorkerNotesAndExtra(w.notes);
+type RawWorkerWithBank = WorkerRow & {
+  bank?: WorkerBankRow | WorkerBankRow[] | null;
+};
+
+function normalizeWorkerRow(w: RawWorkerWithBank): WorkerRow {
+  const rawBank = Array.isArray(w.bank) ? (w.bank[0] ?? null) : (w.bank ?? null);
+  const { notes: cleanNotes, extra } = decodeWorkerNotesAndExtra(w.notes);
+  return {
+    ...w,
+    photo_url: w.photo_url ?? extra.photo_url ?? null,
+    permanent_address: w.permanent_address ?? extra.permanent_address ?? null,
+    emergency_contact_name:
+      w.emergency_contact_name ?? extra.emergency_contact_name ?? null,
+    shoes_size: w.shoes_size ?? extra.shoes_size ?? null,
+    shirt_size: w.shirt_size ?? extra.shirt_size ?? null,
+    pant_size: w.pant_size ?? extra.pant_size ?? null,
+    education: w.education ?? extra.education ?? null,
+    work_experience: w.work_experience ?? extra.work_experience ?? null,
+    esic_applicable: Boolean(w.esic_applicable ?? extra.esic_applicable ?? false),
+    advance_balance_inr: Number(w.advance_balance_inr ?? extra.advance_balance_inr ?? 0),
+    notes: cleanNotes,
+    bank: rawBank
+      ? {
+          ...rawBank,
+          account_type: rawBank.account_type ?? extra.bank_account_type ?? "SAVING",
+        }
+      : null,
+  };
+}
+
+  const normalizedWorkers = ((workers ?? []) as unknown as RawWorkerWithBank[]).map(
+    normalizeWorkerRow
+  );
+
+  const normalizedSalaries = ((salaries ?? []) as unknown as (WorkerSalaryRecordRow & {
+    worker?: RawWorkerWithBank | null;
+  })[]).map((s) => {
+    const { notes: cleanNotes, extra } = decodeSalaryNotesAndExtra(s.notes);
+    const normWorker = s.worker ? normalizeWorkerRow(s.worker) : null;
+    const shiftHrs = Math.max(1, Number(normWorker?.standard_shift_hours || 8));
+    const fallbackPerDay =
+      normWorker?.salary_type === "HOURLY"
+        ? Number(normWorker.base_salary_inr || 0) * shiftHrs
+        : normWorker?.salary_type === "MONTHLY"
+          ? Number(normWorker.base_salary_inr || 0) / Math.max(1, s.total_days_in_month || 30)
+          : Number(normWorker?.base_salary_inr || 0);
+    const perDayRate = Number(s.per_day_rate_inr ?? extra.per_day_rate_inr ?? fallbackPerDay);
+    const ratePerHour = Number(
+      s.rate_per_hour_inr ?? extra.rate_per_hour_inr ?? perDayRate / shiftHrs
+    );
     return {
-      ...w,
-      photo_url: w.photo_url ?? extra.photo_url ?? null,
-      permanent_address: w.permanent_address ?? extra.permanent_address ?? null,
-      emergency_contact_name:
-        w.emergency_contact_name ?? extra.emergency_contact_name ?? null,
-      shoes_size: w.shoes_size ?? extra.shoes_size ?? null,
-      shirt_size: w.shirt_size ?? extra.shirt_size ?? null,
-      pant_size: w.pant_size ?? extra.pant_size ?? null,
-      education: w.education ?? extra.education ?? null,
-      work_experience: w.work_experience ?? extra.work_experience ?? null,
+      ...s,
+      per_day_rate_inr: Number(perDayRate.toFixed(2)),
+      rate_per_hour_inr: Number(ratePerHour.toFixed(4)),
+      esic_inr: Number(s.esic_inr ?? extra.esic_inr ?? 0),
+      advance_balance_inr: Number(
+        s.advance_balance_inr ?? extra.advance_balance_inr ?? normWorker?.advance_balance_inr ?? 0
+      ),
       notes: cleanNotes,
-      bank: rawBank
-        ? {
-            ...rawBank,
-            account_type: rawBank.account_type ?? extra.bank_account_type ?? "SAVING",
-          }
-        : null,
+      worker: normWorker,
     };
   });
 
@@ -240,9 +286,9 @@ export async function getHrmsDashboardData(monthStr?: string) {
     source: "supabase" as const,
     targetMonth,
     todayDate: istNow,
-    workers: normalizedWorkers as WorkerRow[],
+    workers: normalizedWorkers,
     commonLeaves: (leaves ?? []) as CommonLeaveRow[],
     attendance: (attendance ?? []) as WorkerAttendanceRow[],
-    salaryRecords: (salaries ?? []) as unknown as WorkerSalaryRecordRow[],
+    salaryRecords: normalizedSalaries,
   };
 }
