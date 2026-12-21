@@ -23,12 +23,71 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Custom sleek scrollbar (light UI surfaces + dark sidebar) */
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: #cbd5e1;
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    transition: background-color 150ms ease;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: #94a3b8;
+  }
+
+  *::-webkit-scrollbar-thumb:active {
+    background-color: #64748b;
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* Dark sidebar scrollbar */
+  aside,
+  aside * {
+    scrollbar-color: #334155 transparent;
+  }
+
+  aside::-webkit-scrollbar-thumb,
+  aside *::-webkit-scrollbar-thumb {
+    background-color: #334155;
+  }
+
+  aside::-webkit-scrollbar-thumb:hover,
+  aside *::-webkit-scrollbar-thumb:hover {
+    background-color: #475569;
+  }
+
+  aside::-webkit-scrollbar-thumb:active,
+  aside *::-webkit-scrollbar-thumb:active {
+    background-color: #64748b;
+  }
+}
+
 @page {
   size: A4 portrait;
   margin: 0;
 }
 
 @media print {
+
   html,
   body {
     width: 210mm !important;
@@ -53,7 +112,7 @@ body {
   }
 
   /* When a PrintFrame modal is open, hide all sibling UI sections behind it */
-  body:has(.print-backdrop) main > div > :not(.print-backdrop) {
+  body:has(.print-backdrop) main>div> :not(.print-backdrop) {
     display: none !important;
   }
 

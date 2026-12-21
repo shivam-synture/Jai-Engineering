@@ -1,6 +1,7 @@
 import "server-only";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { decodeWorkerNotesAndExtra } from "@/lib/utils/worker-extra";
 
 export interface WorkerBankRow {
   id: string;
@@ -9,6 +10,7 @@ export interface WorkerBankRow {
   bank_name: string;
   branch_name: string | null;
   account_number: string;
+  account_type?: "SAVING" | "CURRENT";
   ifsc_code: string;
   upi_id: string | null;
 }
@@ -17,15 +19,23 @@ export interface WorkerRow {
   id: string;
   worker_code: string;
   full_name: string;
+  photo_url: string | null;
   phone: string | null;
   alternate_phone: string | null;
+  emergency_contact_name: string | null;
   date_of_birth: string | null;
   joining_date: string | null;
   designation: string;
   assigned_machine: string | null;
   address: string | null;
+  permanent_address: string | null;
   aadhar_no: string | null;
   pan_no: string | null;
+  shoes_size: string | null;
+  shirt_size: string | null;
+  pant_size: string | null;
+  education: string | null;
+  work_experience: string | null;
   salary_type: "MONTHLY" | "DAILY" | "HOURLY";
   base_salary_inr: number;
   standard_shift_hours: number;
@@ -202,10 +212,29 @@ export async function getHrmsDashboardData(monthStr?: string) {
 
   const normalizedWorkers = ((workers ?? []) as unknown as (WorkerRow & {
     bank?: WorkerBankRow | WorkerBankRow[] | null;
-  })[]).map((w) => ({
-    ...w,
-    bank: Array.isArray(w.bank) ? (w.bank[0] ?? null) : (w.bank ?? null),
-  }));
+  })[]).map((w) => {
+    const rawBank = Array.isArray(w.bank) ? (w.bank[0] ?? null) : (w.bank ?? null);
+    const { notes: cleanNotes, extra } = decodeWorkerNotesAndExtra(w.notes);
+    return {
+      ...w,
+      photo_url: w.photo_url ?? extra.photo_url ?? null,
+      permanent_address: w.permanent_address ?? extra.permanent_address ?? null,
+      emergency_contact_name:
+        w.emergency_contact_name ?? extra.emergency_contact_name ?? null,
+      shoes_size: w.shoes_size ?? extra.shoes_size ?? null,
+      shirt_size: w.shirt_size ?? extra.shirt_size ?? null,
+      pant_size: w.pant_size ?? extra.pant_size ?? null,
+      education: w.education ?? extra.education ?? null,
+      work_experience: w.work_experience ?? extra.work_experience ?? null,
+      notes: cleanNotes,
+      bank: rawBank
+        ? {
+            ...rawBank,
+            account_type: rawBank.account_type ?? extra.bank_account_type ?? "SAVING",
+          }
+        : null,
+    };
+  });
 
   return {
     source: "supabase" as const,

@@ -6,7 +6,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { updateStaffRoleAction } from "@/lib/actions/staff";
 import type { AppRole } from "@/types/erp";
 import type { StaffProfileRow } from "@/lib/dal/auth";
-import { Check, HomeIcon, KeyRound, LogOut, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { Check, Eye, EyeOff, HomeIcon, KeyRound, LogOut, ShieldCheck, UserPlus, Users } from "lucide-react";
 
 const SIGNUP_ROLES: { value: Exclude<AppRole, "ADMIN">; label: string; summary: string }[] = [
   {
@@ -63,6 +63,7 @@ export function LoginClient({
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState("");
   const [selectedRole, setSelectedRole] = useState<Exclude<AppRole, "ADMIN">>("OPERATOR");
   const [loading, setLoading] = useState(false);
@@ -331,7 +332,10 @@ export function LoginClient({
         <div className="flex border-b border-slate-200 mb-5">
           <button
             type="button"
-            onClick={() => setMode("signin")}
+            onClick={() => {
+              setMode("signin");
+              setShowPassword(false);
+            }}
             className={`pb-2.5 px-3 text-sm font-medium border-b-2 ${mode === "signin"
               ? "border-blue-600 text-blue-700"
               : "border-transparent text-slate-500 hover:text-slate-800"
@@ -341,7 +345,10 @@ export function LoginClient({
           </button>
           <button
             type="button"
-            onClick={() => setMode("signup")}
+            onClick={() => {
+              setMode("signup");
+              setShowPassword(false);
+            }}
             className={`pb-2.5 px-3 text-sm font-medium border-b-2 ${mode === "signup"
               ? "border-blue-600 text-blue-700"
               : "border-transparent text-slate-500 hover:text-slate-800"
@@ -416,18 +423,36 @@ export function LoginClient({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label htmlFor="login-password" className="block text-xs font-medium text-slate-700 mb-1">
               Password
             </label>
-            <input
-              required
-              type="password"
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
-            />
+            <div className="relative">
+              <input
+                id="login-password"
+                required
+                type={showPassword ? "text" : "password"}
+                minLength={6}
+                autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 pr-10 text-sm focus:border-blue-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                title={showPassword ? "Hide password" : "Show password"}
+                className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700 focus:text-slate-700 focus:outline-none"
+              >
+                {showPassword ? (
+                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
 
           <button

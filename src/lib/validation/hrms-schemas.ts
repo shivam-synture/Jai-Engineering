@@ -5,6 +5,7 @@ export const workerBankSchema = z.object({
   bank_name: z.string().trim().min(2, "Bank name required").max(120),
   branch_name: z.string().trim().max(120).optional().nullable(),
   account_number: z.string().trim().min(4, "Account number required").max(40),
+  account_type: z.enum(["SAVING", "CURRENT"]).default("SAVING"),
   ifsc_code: z
     .string()
     .trim()
@@ -22,13 +23,16 @@ export const workerInputSchema = z.object({
     .max(32)
     .transform((v) => v.toUpperCase()),
   full_name: z.string().trim().min(2, "Full name required").max(120),
+  photo_url: z.string().trim().max(1000).optional().nullable(),
   phone: z.string().trim().max(24).optional().nullable(),
   alternate_phone: z.string().trim().max(24).optional().nullable(),
+  emergency_contact_name: z.string().trim().max(80).optional().nullable(),
   date_of_birth: z.string().optional().nullable(),
   joining_date: z.string().optional().nullable(),
   designation: z.string().trim().min(2).max(80).default("Operator"),
   assigned_machine: z.string().trim().max(64).optional().nullable(),
-  address: z.string().trim().max(400).optional().nullable(),
+  address: z.string().trim().max(500).optional().nullable(),
+  permanent_address: z.string().trim().max(500).optional().nullable(),
   aadhar_no: z.string().trim().max(24).optional().nullable(),
   pan_no: z
     .string()
@@ -37,6 +41,11 @@ export const workerInputSchema = z.object({
     .optional()
     .nullable()
     .transform((v) => (v ? v.toUpperCase() : v)),
+  shoes_size: z.string().trim().max(32).optional().nullable(),
+  shirt_size: z.string().trim().max(32).optional().nullable(),
+  pant_size: z.string().trim().max(32).optional().nullable(),
+  education: z.string().trim().max(120).optional().nullable(),
+  work_experience: z.string().trim().max(160).optional().nullable(),
   salary_type: z.enum(["MONTHLY", "DAILY", "HOURLY"]).default("MONTHLY"),
   base_salary_inr: z.coerce.number().min(0).default(0),
   standard_shift_hours: z.coerce.number().min(1).max(24).default(8),

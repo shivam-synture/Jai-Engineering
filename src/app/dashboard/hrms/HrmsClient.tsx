@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import {
   createCommonLeaveAction,
@@ -30,12 +31,17 @@ import {
   BarChart3,
   Cake,
   CalendarDays,
+  Camera,
   Clock,
   Edit3,
+  GraduationCap,
   Landmark,
   Plus,
   Printer,
+  Shirt,
   Trash2,
+  Upload,
+  User,
   Users,
   Wallet,
   X,
@@ -85,18 +91,29 @@ export function HrmsClient({
   // 1. Worker + Bank Modal State
   const [workerModalOpen, setWorkerModalOpen] = useState(false);
   const [editingWorker, setEditingWorker] = useState<WorkerRow | null>(null);
+  const [viewingWorker, setViewingWorker] = useState<WorkerRow | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const [wForm, setWForm] = useState({
     worker_code: "",
     full_name: "",
+    photo_url: "",
     phone: "",
     alternate_phone: "",
+    emergency_contact_name: "",
     date_of_birth: "",
     joining_date: todayDate,
     designation: "Operator",
     assigned_machine: "",
     address: "",
+    permanent_address: "",
     aadhar_no: "",
     pan_no: "",
+    shoes_size: "",
+    shirt_size: "",
+    pant_size: "",
+    education: "",
+    work_experience: "",
     salary_type: "MONTHLY" as "MONTHLY" | "DAILY" | "HOURLY",
     base_salary_inr: "18000",
     standard_shift_hours: "8",
@@ -109,6 +126,7 @@ export function HrmsClient({
     bank_name: "",
     branch_name: "",
     account_number: "",
+    account_type: "SAVING" as "SAVING" | "CURRENT",
     ifsc_code: "",
     upi_id: "",
   });
@@ -116,18 +134,27 @@ export function HrmsClient({
   function openNewWorker() {
     setEditingWorker(null);
     setErr(null);
+    setPhotoError(null);
     setWForm({
       worker_code: `JAI-W-${String(workers.length + 1).padStart(2, "0")}`,
       full_name: "",
+      photo_url: "",
       phone: "",
       alternate_phone: "",
+      emergency_contact_name: "",
       date_of_birth: "",
       joining_date: todayDate,
       designation: "Operator",
       assigned_machine: "",
       address: "",
+      permanent_address: "",
       aadhar_no: "",
       pan_no: "",
+      shoes_size: "",
+      shirt_size: "",
+      pant_size: "",
+      education: "",
+      work_experience: "",
       salary_type: "MONTHLY",
       base_salary_inr: "18000",
       standard_shift_hours: "8",
@@ -140,6 +167,7 @@ export function HrmsClient({
       bank_name: "",
       branch_name: "",
       account_number: "",
+      account_type: "SAVING",
       ifsc_code: "",
       upi_id: "",
     });
@@ -149,18 +177,27 @@ export function HrmsClient({
   function openEditWorker(w: WorkerRow) {
     setEditingWorker(w);
     setErr(null);
+    setPhotoError(null);
     setWForm({
       worker_code: w.worker_code,
       full_name: w.full_name,
+      photo_url: w.photo_url ?? "",
       phone: w.phone ?? "",
       alternate_phone: w.alternate_phone ?? "",
+      emergency_contact_name: w.emergency_contact_name ?? "",
       date_of_birth: w.date_of_birth ?? "",
       joining_date: w.joining_date ?? "",
       designation: w.designation,
       assigned_machine: w.assigned_machine ?? "",
       address: w.address ?? "",
+      permanent_address: w.permanent_address ?? "",
       aadhar_no: w.aadhar_no ?? "",
       pan_no: w.pan_no ?? "",
+      shoes_size: w.shoes_size ?? "",
+      shirt_size: w.shirt_size ?? "",
+      pant_size: w.pant_size ?? "",
+      education: w.education ?? "",
+      work_experience: w.work_experience ?? "",
       salary_type: w.salary_type,
       base_salary_inr: String(w.base_salary_inr),
       standard_shift_hours: String(w.standard_shift_hours),
@@ -173,10 +210,47 @@ export function HrmsClient({
       bank_name: w.bank?.bank_name ?? "",
       branch_name: w.bank?.branch_name ?? "",
       account_number: w.bank?.account_number ?? "",
+      account_type: w.bank?.account_type ?? "SAVING",
       ifsc_code: w.bank?.ifsc_code ?? "",
       upi_id: w.bank?.upi_id ?? "",
     });
     setWorkerModalOpen(true);
+  }
+
+  async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setPhotoError(null);
+    if (!["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(file.type.toLowerCase())) {
+      setPhotoError("Please select a JPG, PNG, or WebP image.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setPhotoError("Photo must be smaller than 5 MB.");
+      return;
+    }
+
+    setPhotoUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/hrms/worker-photo", {
+        method: "POST",
+        body: fd,
+      });
+      const json = (await res.json()) as { ok?: boolean; url?: string; error?: string };
+      if (!res.ok || !json.ok || !json.url) {
+        setPhotoError(json.error || "Failed to upload worker photo.");
+        return;
+      }
+      setWForm((p) => ({ ...p, photo_url: json.url ?? "" }));
+    } catch {
+      setPhotoError("Network error while uploading worker photo.");
+    } finally {
+      setPhotoUploading(false);
+    }
   }
 
   function handleSaveWorker(e: React.FormEvent) {
@@ -185,21 +259,33 @@ export function HrmsClient({
     setOkMsg(null);
     const hasBank =
       wForm.include_bank &&
-      wForm.bank_name.trim() &&
-      wForm.account_number.trim() &&
-      wForm.ifsc_code.trim();
+      Boolean(
+        wForm.bank_name.trim() ||
+          wForm.branch_name.trim() ||
+          wForm.account_number.trim() ||
+          wForm.ifsc_code.trim() ||
+          wForm.upi_id.trim()
+      );
     const payload = {
       worker_code: wForm.worker_code,
       full_name: wForm.full_name,
+      photo_url: wForm.photo_url || null,
       phone: wForm.phone || null,
       alternate_phone: wForm.alternate_phone || null,
+      emergency_contact_name: wForm.emergency_contact_name || null,
       date_of_birth: wForm.date_of_birth || null,
       joining_date: wForm.joining_date || null,
       designation: wForm.designation,
       assigned_machine: wForm.assigned_machine || null,
       address: wForm.address || null,
+      permanent_address: wForm.permanent_address || null,
       aadhar_no: wForm.aadhar_no || null,
       pan_no: wForm.pan_no || null,
+      shoes_size: wForm.shoes_size || null,
+      shirt_size: wForm.shirt_size || null,
+      pant_size: wForm.pant_size || null,
+      education: wForm.education || null,
+      work_experience: wForm.work_experience || null,
       salary_type: wForm.salary_type,
       base_salary_inr: Number(wForm.base_salary_inr) || 0,
       standard_shift_hours: Number(wForm.standard_shift_hours) || 8,
@@ -213,6 +299,7 @@ export function HrmsClient({
           bank_name: wForm.bank_name,
           branch_name: wForm.branch_name || null,
           account_number: wForm.account_number,
+          account_type: wForm.account_type,
           ifsc_code: wForm.ifsc_code,
           upi_id: wForm.upi_id || null,
         }
@@ -682,7 +769,10 @@ export function HrmsClient({
       {/* TAB 1: WORKERS & BANK DETAILS */}
       {tab === "workers" && (
         <div className="space-y-4">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-500">
+              Click any worker row to view their complete profile details.
+            </p>
             <button
               type="button"
               onClick={openNewWorker}
@@ -697,7 +787,7 @@ export function HrmsClient({
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider">
                   <th className="py-2.5 px-3">Code</th>
-                  <th className="py-2.5 px-3">Worker &amp; DOB</th>
+                  <th className="py-2.5 px-3">Worker &amp; Mobile</th>
                   <th className="py-2.5 px-3">Designation / Machine</th>
                   <th className="py-2.5 px-3">Salary Basis</th>
                   <th className="py-2.5 px-3">Weekly Off</th>
@@ -707,14 +797,41 @@ export function HrmsClient({
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {workers.map((w) => (
-                  <tr key={w.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
-                      {w.worker_code}
+                  <tr
+                    key={w.id}
+                    onClick={() => setViewingWorker(w)}
+                    className="cursor-pointer hover:bg-blue-50/40 transition-colors"
+                  >
+                    <td className="py-2.5 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                      <div>{w.worker_code}</div>
+                      {!w.is_active && (
+                        <span className="mt-1 inline-block rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-slate-700">
+                          INACTIVE
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="font-semibold text-slate-900">{w.full_name}</div>
-                      <div className="text-[11px] text-slate-500">
-                        {w.phone ?? "No phone"} · DOB: {w.date_of_birth ?? "—"}
+                      <div className="flex items-center gap-2.5">
+                        {w.photo_url ? (
+                          <Image
+                            src={w.photo_url}
+                            alt={w.full_name}
+                            width={36}
+                            height={36}
+                            unoptimized
+                            className="h-9 w-9 rounded-full object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="h-9 w-9 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                            <User className="h-4 w-4" />
+                          </div>
+                        )}
+                        <div>
+                          <div className="font-semibold text-slate-900">{w.full_name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {w.phone ?? "No phone"} · DOB: {w.date_of_birth ?? "—"}
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="py-2.5 px-3">
@@ -754,7 +871,10 @@ export function HrmsClient({
                         <span className="text-slate-400">Not added</span>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-right">
+                    <td
+                      className="py-2.5 px-3 text-right"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
@@ -1419,7 +1539,7 @@ export function HrmsClient({
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center">
           <form
             onSubmit={handleSaveWorker}
-            className="w-full max-w-4xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-6 text-xs"
+            className="w-full max-w-5xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-6 text-xs"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-2">
               <h2 className="text-sm font-bold text-slate-900">
@@ -1432,93 +1552,341 @@ export function HrmsClient({
               </button>
             </div>
 
+            {err && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">
+                {err}
+              </div>
+            )}
+
+            {/* Section 1: Photo & Core Identity */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-start">
+              {/* Worker Photo Upload Card */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-col items-center text-center gap-2">
+                <div className="text-[11px] font-semibold text-slate-700 flex items-center gap-1">
+                  <Camera className="h-3.5 w-3.5 text-blue-600" />
+                  Worker Photo
+                </div>
+                {wForm.photo_url ? (
+                  <Image
+                    src={wForm.photo_url}
+                    alt={wForm.full_name || "Worker photo"}
+                    width={96}
+                    height={112}
+                    unoptimized
+                    className="h-28 w-24 rounded-md object-cover border border-slate-300 bg-white"
+                  />
+                ) : (
+                  <div className="h-28 w-24 rounded-md border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center text-slate-400">
+                    <User className="h-8 w-8 mb-1" />
+                    <span className="text-[10px]">No Photo</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  <label className="cursor-pointer inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100">
+                    <Upload className="h-3 w-3" />
+                    {photoUploading ? "Uploading..." : wForm.photo_url ? "Change" : "Upload Photo"}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={photoUploading}
+                      onChange={handlePhotoUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                  {wForm.photo_url && (
+                    <button
+                      type="button"
+                      onClick={() => setWForm((p) => ({ ...p, photo_url: "" }))}
+                      className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] text-rose-700 hover:bg-rose-100"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <div className="text-[10px] text-slate-500">JPG, PNG or WebP · Max 5 MB</div>
+                {photoError && <div className="text-[11px] text-rose-600">{photoError}</div>}
+              </div>
+
+              {/* Identity & Role Fields */}
+              <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Worker Code *</label>
+                  <input
+                    required
+                    value={wForm.worker_code}
+                    onChange={(e) => setWForm((p) => ({ ...p, worker_code: e.target.value }))}
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono uppercase"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Full Name (In Capital Letters) *
+                  </label>
+                  <input
+                    required
+                    value={wForm.full_name}
+                    placeholder="e.g. GULAB CHAND YADAV"
+                    onChange={(e) =>
+                      setWForm((p) => ({
+                        ...p,
+                        full_name: e.target.value,
+                        account_holder_name:
+                          !p.account_holder_name || p.account_holder_name === p.full_name
+                            ? e.target.value
+                            : p.account_holder_name,
+                      }))
+                    }
+                    className="w-full rounded border border-slate-300 px-2.5 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Date of Birth (DOB / Birthday Alert)
+                  </label>
+                  <input
+                    type="date"
+                    value={wForm.date_of_birth}
+                    onChange={(e) => setWForm((p) => ({ ...p, date_of_birth: e.target.value }))}
+                    className="w-full rounded border border-slate-300 px-2.5 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Joining Date</label>
+                  <input
+                    type="date"
+                    value={wForm.joining_date}
+                    onChange={(e) => setWForm((p) => ({ ...p, joining_date: e.target.value }))}
+                    className="w-full rounded border border-slate-300 px-2.5 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Designation *</label>
+                  <input
+                    required
+                    value={wForm.designation}
+                    onChange={(e) => setWForm((p) => ({ ...p, designation: e.target.value }))}
+                    className="w-full rounded border border-slate-300 px-2.5 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Assigned Machine</label>
+                  <select
+                    value={wForm.assigned_machine}
+                    onChange={(e) => setWForm((p) => ({ ...p, assigned_machine: e.target.value }))}
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                  >
+                    <option value="">None / General</option>
+                    {machineOptions.map((m) => (
+                      <option key={m.id} value={m.code}>
+                        {m.code}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Weekly Off Day</label>
+                  <select
+                    value={wForm.weekly_off_day}
+                    onChange={(e) => setWForm((p) => ({ ...p, weekly_off_day: e.target.value }))}
+                    className="w-full rounded border border-slate-300 px-2.5 py-2"
+                  >
+                    {DAY_NAMES.map((d, idx) => (
+                      <option key={d} value={String(idx)}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-end pb-2">
+                  <label className="inline-flex items-center gap-2 font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={wForm.is_active}
+                      onChange={(e) => setWForm((p) => ({ ...p, is_active: e.target.checked }))}
+                    />
+                    Active Worker
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 2: Contact, KYC & Addresses (Excel Personnel Details) */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+              <div className="font-semibold text-slate-800">
+                Contact, KYC &amp; Address Details
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">Mobile No.</label>
+                  <input
+                    value={wForm.phone}
+                    onChange={(e) => setWForm((p) => ({ ...p, phone: e.target.value }))}
+                    placeholder="10-digit mobile"
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">
+                    Emergency Mobile No.
+                  </label>
+                  <input
+                    value={wForm.alternate_phone}
+                    onChange={(e) => setWForm((p) => ({ ...p, alternate_phone: e.target.value }))}
+                    placeholder="Emergency contact no."
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">
+                    Emergency Relation / Name
+                  </label>
+                  <input
+                    value={wForm.emergency_contact_name}
+                    onChange={(e) =>
+                      setWForm((p) => ({ ...p, emergency_contact_name: e.target.value }))
+                    }
+                    placeholder="e.g. Wife / Father / Brother"
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">
+                    Aadhar Card No.
+                  </label>
+                  <input
+                    value={wForm.aadhar_no}
+                    onChange={(e) => setWForm((p) => ({ ...p, aadhar_no: e.target.value }))}
+                    placeholder="12-digit Aadhar No."
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">PAN Card No.</label>
+                  <input
+                    value={wForm.pan_no}
+                    onChange={(e) =>
+                      setWForm((p) => ({ ...p, pan_no: e.target.value.toUpperCase() }))
+                    }
+                    placeholder="ABCDE1234F"
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono uppercase"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">
+                    Temporary Address
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={wForm.address}
+                    onChange={(e) => setWForm((p) => ({ ...p, address: e.target.value }))}
+                    placeholder="e.g. GAT NO 505, PALASHI, SHIRWAL, KHANDALA, SATARA - 412801"
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-0.5">
+                    <label className="block text-[11px] text-slate-600">Permanent Address</label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setWForm((p) => ({ ...p, permanent_address: p.address }))
+                      }
+                      className="text-[10px] font-medium text-blue-600 hover:underline"
+                    >
+                      Same as Temporary
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={wForm.permanent_address}
+                    onChange={(e) =>
+                      setWForm((p) => ({ ...p, permanent_address: e.target.value }))
+                    }
+                    placeholder="Village / Post / Taluka / District / State / PIN"
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Section 3: Uniform, Shoes, Education & Experience */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                  <Shirt className="h-4 w-4 text-indigo-600" />
+                  Shoes Size &amp; Dress Size
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Shoes Size</label>
+                    <input
+                      value={wForm.shoes_size}
+                      onChange={(e) => setWForm((p) => ({ ...p, shoes_size: e.target.value }))}
+                      placeholder="e.g. 8/42 or 9"
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">
+                      Shirt / Dress Size
+                    </label>
+                    <input
+                      value={wForm.shirt_size}
+                      onChange={(e) => setWForm((p) => ({ ...p, shirt_size: e.target.value }))}
+                      placeholder="e.g. 40, L, XL"
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Pant Size</label>
+                    <input
+                      value={wForm.pant_size}
+                      onChange={(e) => setWForm((p) => ({ ...p, pant_size: e.target.value }))}
+                      placeholder="e.g. 32, 34"
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                  <GraduationCap className="h-4 w-4 text-amber-600" />
+                  Education &amp; Work Experience
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Education</label>
+                    <input
+                      value={wForm.education}
+                      onChange={(e) => setWForm((p) => ({ ...p, education: e.target.value }))}
+                      placeholder="e.g. 12TH + ITI / 10TH / NIL"
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">
+                      Work Experience
+                    </label>
+                    <input
+                      value={wForm.work_experience}
+                      onChange={(e) =>
+                        setWForm((p) => ({ ...p, work_experience: e.target.value }))
+                      }
+                      placeholder="e.g. 5 Years / NIL"
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 4: Salary & Shift Configuration */}
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Worker Code *</label>
-                <input
-                  required
-                  value={wForm.worker_code}
-                  onChange={(e) => setWForm((p) => ({ ...p, worker_code: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono uppercase"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Full Name *</label>
-                <input
-                  required
-                  value={wForm.full_name}
-                  onChange={(e) =>
-                    setWForm((p) => ({
-                      ...p,
-                      full_name: e.target.value,
-                      account_holder_name:
-                        !p.account_holder_name || p.account_holder_name === p.full_name
-                          ? e.target.value
-                          : p.account_holder_name,
-                    }))
-                  }
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Date of Birth (Birthday Alert)
-                </label>
-                <input
-                  type="date"
-                  value={wForm.date_of_birth}
-                  onChange={(e) => setWForm((p) => ({ ...p, date_of_birth: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Phone</label>
-                <input
-                  value={wForm.phone}
-                  onChange={(e) => setWForm((p) => ({ ...p, phone: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Designation *</label>
-                <input
-                  required
-                  value={wForm.designation}
-                  onChange={(e) => setWForm((p) => ({ ...p, designation: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Assigned Machine</label>
-                <select
-                  value={wForm.assigned_machine}
-                  onChange={(e) => setWForm((p) => ({ ...p, assigned_machine: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                >
-                  <option value="">None / General</option>
-                  {machineOptions.map((m) => (
-                    <option key={m.id} value={m.code}>
-                      {m.code}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Weekly Off Day</label>
-                <select
-                  value={wForm.weekly_off_day}
-                  onChange={(e) => setWForm((p) => ({ ...p, weekly_off_day: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                >
-                  {DAY_NAMES.map((d, idx) => (
-                    <option key={d} value={String(idx)}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Salary Type</label>
                 <select
@@ -1537,7 +1905,9 @@ export function HrmsClient({
                 </select>
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Base Salary / Rate (₹)</label>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Base Salary / Rate (₹)
+                </label>
                 <input
                   type="number"
                   min={0}
@@ -1578,7 +1948,7 @@ export function HrmsClient({
               </div>
             </div>
 
-            {/* Bank Details Section */}
+            {/* Section 5: Bank Details Section */}
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-800 flex items-center gap-1.5">
@@ -1595,10 +1965,10 @@ export function HrmsClient({
                 </label>
               </div>
               {wForm.include_bank && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                   <div>
                     <label className="block text-[11px] text-slate-600 mb-0.5">
-                      Account Holder Name
+                      Bank Account Name (Holder)
                     </label>
                     <input
                       value={wForm.account_holder_name}
@@ -1613,7 +1983,7 @@ export function HrmsClient({
                     <input
                       value={wForm.bank_name}
                       onChange={(e) => setWForm((p) => ({ ...p, bank_name: e.target.value }))}
-                      placeholder="e.g. State Bank of India"
+                      placeholder="e.g. Union Bank of India"
                       className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
                     />
                   </div>
@@ -1627,6 +1997,24 @@ export function HrmsClient({
                     />
                   </div>
                   <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">
+                      Saving / Current
+                    </label>
+                    <select
+                      value={wForm.account_type}
+                      onChange={(e) =>
+                        setWForm((p) => ({
+                          ...p,
+                          account_type: e.target.value as "SAVING" | "CURRENT",
+                        }))
+                      }
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                    >
+                      <option value="SAVING">SAVING</option>
+                      <option value="CURRENT">CURRENT</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] text-slate-600 mb-0.5">
                       Account Number
                     </label>
@@ -1643,7 +2031,7 @@ export function HrmsClient({
                       onChange={(e) =>
                         setWForm((p) => ({ ...p, ifsc_code: e.target.value.toUpperCase() }))
                       }
-                      placeholder="SBIN0001234"
+                      placeholder="UBIN0539686"
                       className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono uppercase"
                     />
                   </div>
@@ -1661,6 +2049,17 @@ export function HrmsClient({
               )}
             </div>
 
+            {/* Section 6: Notes / Remarks */}
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Notes / Remarks</label>
+              <input
+                value={wForm.notes}
+                onChange={(e) => setWForm((p) => ({ ...p, notes: e.target.value }))}
+                placeholder="Any additional worker notes, room info, or remarks"
+                className="w-full rounded border border-slate-300 px-2.5 py-2"
+              />
+            </div>
+
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
               <button
                 type="button"
@@ -1671,13 +2070,336 @@ export function HrmsClient({
               </button>
               <button
                 type="submit"
-                disabled={isPending}
+                disabled={isPending || photoUploading}
                 className="rounded bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
               >
                 {isPending ? "Saving..." : editingWorker ? "Update Worker" : "Save Worker"}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* WORKER COMPLETE PROFILE DETAILS MODAL */}
+      {viewingWorker && (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center"
+          onClick={() => setViewingWorker(null)}
+        >
+          <div
+            className="w-full max-w-4xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-6 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Worker Complete Profile — {viewingWorker.worker_code}
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  JAI ENGINEERING &amp; REPAIRING WORKS · Personnel &amp; Bank Details
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewingWorker;
+                    setViewingWorker(null);
+                    openEditWorker(target);
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  Edit Worker
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewingWorker(null)}
+                  className="rounded border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Identity + Photo Banner */}
+            <div className="flex flex-col sm:flex-row gap-4 items-start rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+              {viewingWorker.photo_url ? (
+                <Image
+                  src={viewingWorker.photo_url}
+                  alt={viewingWorker.full_name}
+                  width={96}
+                  height={112}
+                  unoptimized
+                  className="h-28 w-24 rounded-md object-cover border border-slate-300 bg-white shrink-0"
+                />
+              ) : (
+                <div className="h-28 w-24 rounded-md border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center text-slate-400 shrink-0">
+                  <User className="h-9 w-9 mb-1" />
+                  <span className="text-[10px]">No Photo</span>
+                </div>
+              )}
+
+              <div className="flex-1 grid grid-cols-2 sm:grid-cols-4 gap-3 w-full">
+                <div className="col-span-2 sm:col-span-3">
+                  <div className="text-[11px] text-slate-500">Full Name</div>
+                  <div className="text-base font-bold text-slate-900 uppercase">
+                    {viewingWorker.full_name}
+                  </div>
+                </div>
+                <div className="flex items-start sm:justify-end">
+                  <span
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold border ${
+                      viewingWorker.is_active
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-slate-200 text-slate-700 border-slate-300"
+                    }`}
+                  >
+                    {viewingWorker.is_active ? "ACTIVE" : "INACTIVE"}
+                  </span>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Worker Code</div>
+                  <div className="font-mono font-semibold text-slate-800">
+                    {viewingWorker.worker_code}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Designation</div>
+                  <div className="font-medium text-slate-800">{viewingWorker.designation}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Assigned Machine</div>
+                  <div className="font-mono text-slate-800">
+                    {viewingWorker.assigned_machine || "—"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Joining Date</div>
+                  <div className="text-slate-800">{viewingWorker.joining_date || "—"}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Contact, KYC & Addresses */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-lg border border-slate-200 p-3 space-y-2">
+                <div className="font-semibold text-slate-800 border-b border-slate-100 pb-1">
+                  Contact &amp; KYC Details
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Mobile No.</div>
+                    <div className="font-medium text-slate-900">{viewingWorker.phone || "—"}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Date of Birth</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.date_of_birth || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Emergency Mobile No.</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.alternate_phone || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Emergency Relation / Name</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.emergency_contact_name || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Aadhar Card No.</div>
+                    <div className="font-mono text-slate-900">
+                      {viewingWorker.aadhar_no || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">PAN Card No.</div>
+                    <div className="font-mono uppercase text-slate-900">
+                      {viewingWorker.pan_no || "—"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 p-3 space-y-2">
+                <div className="font-semibold text-slate-800 border-b border-slate-100 pb-1">
+                  Address Details
+                </div>
+                <div className="space-y-2">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Temporary Address</div>
+                    <div className="text-slate-900 whitespace-pre-wrap">
+                      {viewingWorker.address || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Permanent Address</div>
+                    <div className="text-slate-900 whitespace-pre-wrap">
+                      {viewingWorker.permanent_address || "—"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Uniform, Shoes, Education & Experience + Salary */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-lg border border-slate-200 p-3 space-y-2">
+                <div className="font-semibold text-slate-800 border-b border-slate-100 pb-1 flex items-center gap-1.5">
+                  <Shirt className="h-3.5 w-3.5 text-indigo-600" />
+                  Shoes, Dress, Education &amp; Experience
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Shoes Size</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.shoes_size || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Shirt / Dress Size</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.shirt_size || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Pant Size</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.pant_size || "—"}
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Education</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.education || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Work Experience</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.work_experience || "—"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 p-3 space-y-2">
+                <div className="font-semibold text-slate-800 border-b border-slate-100 pb-1 flex items-center gap-1.5">
+                  <Wallet className="h-3.5 w-3.5 text-blue-600" />
+                  Salary &amp; Shift Configuration
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Salary Type</div>
+                    <div className="font-medium text-slate-900">{viewingWorker.salary_type}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Base Salary / Rate</div>
+                    <div className="font-semibold num text-slate-900">
+                      ₹{Number(viewingWorker.base_salary_inr).toLocaleString("en-IN")}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Weekly Off</div>
+                    <div className="font-medium text-slate-900">
+                      {DAY_NAMES[viewingWorker.weekly_off_day ?? 2]}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Shift Hours / Day</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.standard_shift_hours} hrs
+                    </div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-[11px] text-slate-500">Overtime Rate</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.overtime_rate_per_hour > 0
+                        ? `₹${viewingWorker.overtime_rate_per_hour}/hr`
+                        : "Auto hourly"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Bank Account Details */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+              <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                <Landmark className="h-4 w-4 text-emerald-600" />
+                Bank Account Details
+              </div>
+              {viewingWorker.bank ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Bank Account Name</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.bank.account_holder_name}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Bank Name</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.bank.bank_name}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Branch Name</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.bank.branch_name || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Saving / Current</div>
+                    <div className="font-medium text-slate-900">
+                      {viewingWorker.bank.account_type ?? "SAVING"}
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <div className="text-[11px] text-slate-500">Account Number</div>
+                    <div className="font-mono font-semibold text-slate-900">
+                      {viewingWorker.bank.account_number}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">IFSC Code</div>
+                    <div className="font-mono uppercase text-slate-900">
+                      {viewingWorker.bank.ifsc_code}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">UPI ID</div>
+                    <div className="text-slate-900">{viewingWorker.bank.upi_id || "—"}</div>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-slate-500">No bank account details added.</div>
+              )}
+            </div>
+
+            {/* Notes */}
+            <div className="rounded-lg border border-slate-200 p-3">
+              <div className="text-[11px] text-slate-500 mb-0.5">Notes / Remarks</div>
+              <div className="text-slate-900">{viewingWorker.notes || "—"}</div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setViewingWorker(null)}
+                className="rounded border border-slate-300 px-3.5 py-2"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

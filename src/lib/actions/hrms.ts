@@ -12,10 +12,99 @@ import {
   workerInputSchema,
 } from "@/lib/validation/hrms-schemas";
 import type { ActionResult } from "@/types/erp";
+import {
+  decodeWorkerNotesAndExtra,
+  encodeWorkerNotesWithExtra,
+  isMissingColumnError,
+  type WorkerExtraMetadata,
+} from "@/lib/utils/worker-extra";
 
 function revalidateHrms() {
   revalidatePath("/dashboard/hrms");
   revalidatePath("/dashboard");
+}
+
+function buildWorkerPayloads(parsedData: ReturnType<typeof workerInputSchema.parse>) {
+  const {
+    bank,
+    photo_url,
+    permanent_address,
+    emergency_contact_name,
+    shoes_size,
+    shirt_size,
+    pant_size,
+    education,
+    work_experience,
+    notes,
+    ...core
+  } = parsedData;
+
+  const { notes: cleanNotes } = decodeWorkerNotesAndExtra(notes);
+
+  const basePayload = {
+    ...core,
+    phone: core.phone || null,
+    alternate_phone: core.alternate_phone || null,
+    date_of_birth: core.date_of_birth || null,
+    joining_date: core.joining_date || null,
+    assigned_machine: core.assigned_machine || null,
+    address: core.address || null,
+    aadhar_no: core.aadhar_no || null,
+    pan_no: core.pan_no || null,
+    notes: cleanNotes,
+  };
+
+  const extendedFields = {
+    photo_url: photo_url || null,
+    permanent_address: permanent_address || null,
+    emergency_contact_name: emergency_contact_name || null,
+    shoes_size: shoes_size || null,
+    shirt_size: shirt_size || null,
+    pant_size: pant_size || null,
+    education: education || null,
+    work_experience: work_experience || null,
+  };
+
+  const extraMeta: WorkerExtraMetadata = {
+    ...extendedFields,
+    bank_account_type: bank?.account_type ?? null,
+  };
+
+  const fullPayload = { ...basePayload, ...extendedFields };
+  const fallbackPayload = {
+    ...basePayload,
+    notes: encodeWorkerNotesWithExtra(cleanNotes, extraMeta),
+  };
+
+  return { bank, fullPayload, fallbackPayload };
+}
+
+async function upsertWorkerBank(
+  supabase: NonNullable<Awaited<ReturnType<typeof createSupabaseServerClient>>>,
+  workerId: string,
+  bank: NonNullable<ReturnType<typeof workerInputSchema.parse>["bank"]>
+) {
+  const baseBank = {
+    worker_id: workerId,
+    account_holder_name: bank.account_holder_name,
+    bank_name: bank.bank_name,
+    branch_name: bank.branch_name || null,
+    account_number: bank.account_number,
+    ifsc_code: bank.ifsc_code,
+    upi_id: bank.upi_id || null,
+  };
+
+  const { error: bErr } = await supabase
+    .from("worker_bank_details")
+    .upsert({ ...baseBank, account_type: bank.account_type }, { onConflict: "worker_id" });
+
+  if (bErr && isMissingColumnError(bErr)) {
+    const { error: fallbackErr } = await supabase
+      .from("worker_bank_details")
+      .upsert(baseBank, { onConflict: "worker_id" });
+    return fallbackErr;
+  }
+  return bErr;
 }
 
 export async function createWorkerAction(
@@ -37,44 +126,32 @@ export async function createWorkerAction(
     };
   }
 
-  const { bank, ...workerData } = parsed.data;
+  const { bank, fullPayload, fallbackPayload } = buildWorkerPayloads(parsed.data);
   const supabase = await createSupabaseServerClient();
   if (!supabase) return { ok: false, error: "Supabase client unavailable." };
 
-  const { data: worker, error: wErr } = await supabase
+  let { data: worker, error: wErr } = await supabase
     .from("workers")
-    .insert({
-      ...workerData,
-      phone: workerData.phone || null,
-      alternate_phone: workerData.alternate_phone || null,
-      date_of_birth: workerData.date_of_birth || null,
-      joining_date: workerData.joining_date || null,
-      assigned_machine: workerData.assigned_machine || null,
-      address: workerData.address || null,
-      aadhar_no: workerData.aadhar_no || null,
-      pan_no: workerData.pan_no || null,
-      notes: workerData.notes || null,
-    })
+    .insert(fullPayload)
     .select("id")
     .single();
+
+  if (wErr && isMissingColumnError(wErr)) {
+    const retry = await supabase
+      .from("workers")
+      .insert(fallbackPayload)
+      .select("id")
+      .single();
+    worker = retry.data;
+    wErr = retry.error;
+  }
 
   if (wErr || !worker) {
     return { ok: false, error: wErr?.message ?? "Failed to create worker." };
   }
 
   if (bank) {
-    const { error: bErr } = await supabase.from("worker_bank_details").upsert(
-      {
-        worker_id: worker.id,
-        account_holder_name: bank.account_holder_name,
-        bank_name: bank.bank_name,
-        branch_name: bank.branch_name || null,
-        account_number: bank.account_number,
-        ifsc_code: bank.ifsc_code,
-        upi_id: bank.upi_id || null,
-      },
-      { onConflict: "worker_id" }
-    );
+    const bErr = await upsertWorkerBank(supabase, worker.id, bank);
     if (bErr) return { ok: false, error: bErr.message };
   }
 
@@ -102,42 +179,31 @@ export async function updateWorkerAction(
     };
   }
 
-  const { bank, ...workerData } = parsed.data;
+  const { bank, fullPayload, fallbackPayload } = buildWorkerPayloads(parsed.data);
   const supabase = await createSupabaseServerClient();
   if (!supabase) return { ok: false, error: "Supabase client unavailable." };
 
-  const { error: wErr } = await supabase
+  let { error: wErr } = await supabase
     .from("workers")
-    .update({
-      ...workerData,
-      phone: workerData.phone || null,
-      alternate_phone: workerData.alternate_phone || null,
-      date_of_birth: workerData.date_of_birth || null,
-      joining_date: workerData.joining_date || null,
-      assigned_machine: workerData.assigned_machine || null,
-      address: workerData.address || null,
-      aadhar_no: workerData.aadhar_no || null,
-      pan_no: workerData.pan_no || null,
-      notes: workerData.notes || null,
-    })
+    .update(fullPayload)
     .eq("id", workerId);
+
+  if (wErr && isMissingColumnError(wErr)) {
+    const retry = await supabase
+      .from("workers")
+      .update(fallbackPayload)
+      .eq("id", workerId);
+    wErr = retry.error;
+  }
 
   if (wErr) return { ok: false, error: wErr.message };
 
   if (bank) {
-    const { error: bErr } = await supabase.from("worker_bank_details").upsert(
-      {
-        worker_id: workerId,
-        account_holder_name: bank.account_holder_name,
-        bank_name: bank.bank_name,
-        branch_name: bank.branch_name || null,
-        account_number: bank.account_number,
-        ifsc_code: bank.ifsc_code,
-        upi_id: bank.upi_id || null,
-      },
-      { onConflict: "worker_id" }
-    );
+    const bErr = await upsertWorkerBank(supabase, workerId, bank);
     if (bErr) return { ok: false, error: bErr.message };
+  } else {
+    // Allow removing bank details if unchecked on edit
+    await supabase.from("worker_bank_details").delete().eq("worker_id", workerId);
   }
 
   revalidateHrms();
