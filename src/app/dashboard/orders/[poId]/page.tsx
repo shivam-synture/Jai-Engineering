@@ -2,14 +2,14 @@ import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { getPurchaseOrderWorkspace, listComponentParamsByIds } from "@/lib/dal/operations";
-import { listComponents } from "@/lib/dal/components";
+import { listAllComponentsForSelection } from "@/lib/dal/components";
 import { PoWorkspaceClient } from "./PoWorkspaceClient";
 
 async function PoWorkspaceContent({ poId }: { poId: string }) {
   await connection();
-  const [workspace, compRes] = await Promise.all([
+  const [workspace, allComponents] = await Promise.all([
     getPurchaseOrderWorkspace(poId),
-    listComponents(),
+    listAllComponentsForSelection(),
   ]);
 
   if (!workspace) {
@@ -33,7 +33,7 @@ async function PoWorkspaceContent({ poId }: { poId: string }) {
       lptCerts={workspace.lptCerts}
       challans={workspace.challans}
       invoices={workspace.invoices}
-      catalogComponents={compRes.items}
+      catalogComponents={allComponents}
       paramsByComponent={paramsByComponent}
     />
   );

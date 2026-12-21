@@ -2,15 +2,15 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { getOperationalSummary, listComponentParamsByIds } from "@/lib/dal/operations";
 import { listCustomers } from "@/lib/dal/customers";
-import { listComponents } from "@/lib/dal/components";
+import { listAllComponentsForSelection } from "@/lib/dal/components";
 import { OrdersClient } from "./OrdersClient";
 
 async function OrdersContent() {
   await connection();
-  const [ops, custRes, compRes] = await Promise.all([
+  const [ops, custRes, allComponents] = await Promise.all([
     getOperationalSummary(),
     listCustomers(),
-    listComponents({ page: 1, pageSize: 100 }),
+    listAllComponentsForSelection(),
   ]);
 
   const compIds = Array.from(
@@ -24,7 +24,7 @@ async function OrdersContent() {
       poLineDetails={ops.poLineDetails}
       pieces={ops.pieces}
       customers={custRes.customers}
-      components={compRes.items}
+      components={allComponents}
       paramsByComponent={paramsByComponent}
       source={ops.source}
     />

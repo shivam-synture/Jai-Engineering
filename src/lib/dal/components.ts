@@ -167,6 +167,46 @@ export async function listComponents(filters?: {
   };
 }
 
+export async function listAllComponentsForSelection(): Promise<ComponentRecord[]> {
+  const categories = await listComponentCategories();
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+
+  if (!isSupabaseConfigured()) {
+    return PREVIEW_COMPONENTS.map((item) => ({
+      ...item,
+      category: catMap.get(item.category_id),
+    }));
+  }
+
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return [];
+
+  const all: ComponentRecord[] = [];
+  const chunkSize = 500;
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from("components")
+      .select("*, category:component_categories(*), variants:component_variants(*)")
+      .eq("is_active", true)
+      .order("name", { ascending: true })
+      .order("size_label", { ascending: true })
+      .range(from, from + chunkSize - 1);
+
+    if (error) {
+      throw new Error(`Failed to load component selection list: ${error.message}`);
+    }
+
+    const batch = (data ?? []) as ComponentRecord[];
+    all.push(...batch);
+    if (batch.length < chunkSize) break;
+    from += chunkSize;
+  }
+
+  return all;
+}
+
 export async function getComponentById(
   id: string
 ): Promise<{ component: ComponentRecord | null; source: "supabase" | "preview" }> {
