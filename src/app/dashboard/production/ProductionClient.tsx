@@ -18,7 +18,11 @@ import type { OperatorOption } from "@/lib/dal/hrms";
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
-import { getDefaultObservationValue, nextDocNo } from "@/lib/utils/inspection-defaults";
+import {
+  getDefaultObservationValue,
+  nextDocNo,
+  splitInspectionParamDescription,
+} from "@/lib/utils/inspection-defaults";
 import { Cog, Edit3, FileText, Printer } from "lucide-react";
 
 const PIECE_STATUSES = [
@@ -787,7 +791,9 @@ export function ProductionClient({
             <table className="w-full border-collapse border border-slate-600 text-[11px]">
               <thead>
                 <tr className="bg-slate-100">
-                  <th className="border border-slate-600 px-2 py-1 text-left">Description</th>
+                  <th colSpan={2} className="border border-slate-600 px-2 py-1 text-left">
+                    Description
+                  </th>
                   <th className="border border-slate-600 px-2 py-1 text-center w-16">Inst.</th>
                   <th className="border border-slate-600 px-2 py-1 text-center w-28">
                     Observation
@@ -804,17 +810,24 @@ export function ProductionClient({
                 {blankParams
                   .slice()
                   .sort((a, b) => a.seq_no - b.seq_no)
-                  .map((cp) => (
-                    <tr key={cp.id}>
-                      <td className="border border-slate-600 px-2 py-1.5">{cp.param_name}</td>
-                      <td className="border border-slate-600 px-2 py-1.5 text-center font-mono">
-                        {cp.instrument_code}
-                      </td>
-                      <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
-                      <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
-                      <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
-                    </tr>
-                  ))}
+                  .map((cp) => {
+                    const { name: paramLabel, value: paramValue } =
+                      splitInspectionParamDescription(cp);
+                    return (
+                      <tr key={cp.id}>
+                        <td className="border border-slate-600 px-2 py-1.5">{paramLabel}</td>
+                        <td className="border border-slate-600 px-2 py-1.5 text-right font-mono whitespace-nowrap w-32">
+                          {paramValue || "\u00A0"}
+                        </td>
+                        <td className="border border-slate-600 px-2 py-1.5 text-center font-mono">
+                          {cp.instrument_code}
+                        </td>
+                        <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
+                        <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
+                        <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
           </div>
