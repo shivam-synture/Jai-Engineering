@@ -15,6 +15,7 @@ import type {
   HydroCertificateRow,
   InspectionReportRow,
   InstrumentRow,
+  LockedPoConfig,
   LptCertificateRow,
   PoOption,
 } from "@/lib/dal/operations";
@@ -35,6 +36,8 @@ export function QualityClient({
   paramsByComponent,
   poOptions,
   source,
+  lockedPo,
+  forcedTab,
 }: {
   pieces: CastingPieceRow[];
   pdiReports: InspectionReportRow[];
@@ -45,17 +48,34 @@ export function QualityClient({
   paramsByComponent: Record<string, ComponentParamRow[]>;
   poOptions: PoOption[];
   source: "supabase" | "preview";
+  lockedPo?: LockedPoConfig;
+  forcedTab?: "pdi" | "hydro" | "lpt" | "cal";
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
-  const initialTab = searchParams.get("tab");
+  const initialTab = forcedTab ?? searchParams.get("tab");
+  const isJsonsLocked = lockedPo
+    ? lockedPo.flow_type === "FOUNDRY_MEDIATED"
+    : initialTrack === "JSONS";
   const [track, setTrack] = useState<CustomerTrack>(
-    initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
+    lockedPo
+      ? lockedPo.flow_type === "FOUNDRY_MEDIATED"
+        ? "JSONS"
+        : "KSB"
+      : initialTrack === "KSB" || initialTrack === "JSONS"
+        ? initialTrack
+        : "ALL"
   );
-  const [selectedPoId, setSelectedPoId] = useState<string>(searchParams.get("po") ?? "");
-  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(searchParams.get("poLine") ?? "");
-  const [challanFilter, setChallanFilter] = useState<string>(searchParams.get("challan") ?? "");
+  const [selectedPoId, setSelectedPoId] = useState<string>(
+    lockedPo ? lockedPo.id : (searchParams.get("po") ?? "")
+  );
+  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(
+    lockedPo ? "" : (searchParams.get("poLine") ?? "")
+  );
+  const [challanFilter, setChallanFilter] = useState<string>(
+    lockedPo ? "" : (searchParams.get("challan") ?? "")
+  );
   const [isPending, startTransition] = useTransition();
   const [tab, setTab] = useState<"pdi" | "hydro" | "lpt" | "cal">(
     initialTab === "hydro" || initialTab === "lpt" || initialTab === "cal" ? initialTab : "pdi"
@@ -76,14 +96,24 @@ export function QualityClient({
 
   const activePo = poOptions.find((po) => po.id === selectedPoId);
   const activePoLineIds = new Set((activePo?.lines ?? []).map((l) => l.po_line_item_id));
+  const activePoPieceIds = new Set(trackPieces.map((p) => p.id));
   const pieceLineMap = new Map(pieces.map((p) => [p.id, p.po_line_item_id]));
   const filteredPdiReports = pdiReports.filter((r) => {
     if (selectedPoId || selectedPoLineId) {
+      const lineMatched =
+        Boolean(r.po_line_item_id) &&
+        (selectedPoLineId
+          ? r.po_line_item_id === selectedPoLineId
+          : activePoLineIds.has(r.po_line_item_id!));
       const obsLineIds = (r.observations ?? [])
         .map((o) => pieceLineMap.get(o.casting_piece_id))
         .filter((id): id is string => Boolean(id));
-      if (selectedPoId && !obsLineIds.some((id) => activePoLineIds.has(id))) return false;
-      if (selectedPoLineId && !obsLineIds.includes(selectedPoLineId)) return false;
+      if (selectedPoId && !lineMatched && !obsLineIds.some((id) => activePoLineIds.has(id))) {
+        return false;
+      }
+      if (selectedPoLineId && !lineMatched && !obsLineIds.includes(selectedPoLineId)) {
+        return false;
+      }
     }
     if (challanFilter && !(r.challan_no ?? "").toLowerCase().includes(challanFilter.toLowerCase())) {
       return false;
@@ -91,19 +121,31 @@ export function QualityClient({
     return true;
   });
   const matchesPoNo = (val: string | null | undefined, poNo: string) => {
-    if (!val) return true;
+    if (!val) return false;
     const v = val.trim();
     return v === poNo || v.startsWith(`${poNo}/`);
   };
   const filteredHydroCerts = hydroCerts.filter((c) => {
-    if (activePo && !matchesPoNo(c.po_no, activePo.ksb_po_no)) return false;
+    if (activePo) {
+      const matchedByPiece = (c.pieces ?? []).some(
+        (hp) => hp.piece?.id && activePoPieceIds.has(hp.piece.id)
+      );
+      if (!matchedByPiece && !matchesPoNo(c.po_no, activePo.ksb_po_no)) return false;
+    }
     if (challanFilter && !(c.challan_no ?? "").toLowerCase().includes(challanFilter.toLowerCase())) {
       return false;
     }
     return true;
   });
   const filteredLptCerts = lptCerts.filter((c) => {
-    if (activePo && !matchesPoNo(c.ksb_po_no, activePo.ksb_po_no)) return false;
+    if (activePo) {
+      const jsonsSeqMatched =
+        Boolean(lockedPo?.foundry_po_ref && c.po_sequence_no === lockedPo.foundry_po_ref) ||
+        pieces.some(
+          (p) => p.jsons_po_seq_ref && c.po_sequence_no && p.jsons_po_seq_ref === c.po_sequence_no
+        );
+      if (!matchesPoNo(c.ksb_po_no, activePo.ksb_po_no) && !jsonsSeqMatched) return false;
+    }
     if (
       challanFilter &&
       !(c.our_challan_no ?? "").toLowerCase().includes(challanFilter.toLowerCase())
@@ -125,19 +167,18 @@ export function QualityClient({
   );
   const [pdiForm, setPdiForm] = useState(() => ({
     report_no: nextDocNo(
-      pdiReports.map((r) => r.report_no),
-      track === "JSONS" ? "2026-27/582" : "2026-27/701"
+      lockedPo?.existingDocNos?.pdi ?? pdiReports.map((r) => r.report_no),
+      isJsonsLocked ? "2026-27/582" : "2026-27/701"
     ),
-    format_code: track === "JSONS" ? "JAI/IR/023" : "JAI/IR/019",
+    format_code: isJsonsLocked ? "JAI/IR/023" : "JAI/IR/019",
     challan_no: nextDocNo(
-      pdiReports.map((r) => r.challan_no),
-      track === "JSONS" ? "26/533" : "26/645"
+      lockedPo?.existingDocNos?.pdiChallan ?? pdiReports.map((r) => r.challan_no),
+      isJsonsLocked ? "26/533" : "26/645"
     ),
     inspection_date: new Date().toISOString().slice(0, 10),
-    hydro_note:
-      track === "JSONS"
-        ? "Note:- Hydro test not done."
-        : "Note:- Hydro test done at 25.5 kg/cm2",
+    hydro_note: isJsonsLocked
+      ? "Note:- Hydro test not done."
+      : "Note:- Hydro test done at 25.5 kg/cm2",
     crack_remarks: "",
   }));
   const [pdiObs, setPdiObs] = useState<Record<string, Record<string, string>>>({});
@@ -203,13 +244,15 @@ export function QualityClient({
     return map;
   });
   const defaultHydroClientId =
+    lockedPo?.end_oem_id ??
+    lockedPo?.customer_id ??
     activePieces[0]?.po_line?.purchase_order?.end_oem_id ??
     activePieces[0]?.po_line?.purchase_order?.customer_id ??
     customers[0]?.id ??
     "";
   const [hydroForm, setHydroForm] = useState(() => ({
     certificate_no: nextDocNo(
-      hydroCerts.map((c) => c.certificate_no),
+      lockedPo?.existingDocNos?.hydro ?? hydroCerts.map((c) => c.certificate_no),
       "JAI/HYD/2026-27/246"
     ),
     client_customer_id: defaultHydroClientId,
@@ -222,10 +265,10 @@ export function QualityClient({
     gauge_cal_date_snap: defaultGauge?.last_cal_date ?? "",
     gauge_due_date_snap: defaultGauge?.cal_due_date ?? "",
     challan_no: nextDocNo(
-      hydroCerts.map((c) => c.challan_no),
+      lockedPo?.existingDocNos?.hydroChallan ?? hydroCerts.map((c) => c.challan_no),
       "26/645"
     ),
-    po_no: selectedPdiPieces[0]?.po_line?.purchase_order?.ksb_po_no ?? "",
+    po_no: lockedPo?.ksb_po_no ?? selectedPdiPieces[0]?.po_line?.purchase_order?.ksb_po_no ?? "",
     temperature: "Ambient",
     test_medium: "Water",
     remarks: "NO LEAKAGE & PRESSURE DROP OBSERVED IN TEST DURATION",
@@ -286,12 +329,19 @@ export function QualityClient({
   );
   const [lptForm, setLptForm] = useState(() => ({
     certificate_no: nextDocNo(
-      lptCerts.map((c) => c.certificate_no),
+      lockedPo?.existingDocNos?.lpt ?? lptCerts.map((c) => c.certificate_no),
       "JAI/LPT/2026-27/330"
     ),
-    po_sequence_no: "26/12642/10,11,12",
-    ksb_po_no: "",
-    our_challan_no: "26/531",
+    po_sequence_no:
+      lockedPo?.foundry_po_ref ??
+      activePieces[0]?.jsons_po_seq_ref ??
+      activePieces[0]?.po_line?.jsons_po_seq_no ??
+      "",
+    ksb_po_no: lockedPo?.ksb_po_no ?? "",
+    our_challan_no: nextDocNo(
+      lockedPo?.existingDocNos?.pdiChallan ?? lptCerts.map((c) => c.our_challan_no),
+      "26/531"
+    ),
     test_date: new Date().toISOString().slice(0, 10),
     procedure_ref: "QN 1110005",
     cleaner_batch: "OX-05-53643",
@@ -495,80 +545,124 @@ export function QualityClient({
     });
   }
 
+  const visibleTabs =
+    forcedTab === "pdi"
+      ? ([] as const)
+      : forcedTab === "hydro"
+        ? ([
+            { id: "hydro" as const, label: `Hydro Test (KSB — JAI/HT/001) (${filteredHydroCerts.length})` },
+            { id: "cal" as const, label: `Calibration Gauges (${instruments.length})` },
+          ] as const)
+        : forcedTab === "lpt"
+          ? ([
+              { id: "lpt" as const, label: `LPT Cert (JSONS — JAI/DP/001) (${filteredLptCerts.length})` },
+              { id: "cal" as const, label: `Calibration Gauges (${instruments.length})` },
+            ] as const)
+          : ([
+              { id: "pdi" as const, label: `Pre-Delivery Inspection (${filteredPdiReports.length})` },
+              { id: "hydro" as const, label: `Hydro Test (KSB — JAI/HT/001) (${filteredHydroCerts.length})` },
+              { id: "lpt" as const, label: `LPT Cert (JSONS — JAI/DP/001) (${filteredLptCerts.length})` },
+              { id: "cal" as const, label: `Calibration Gauges (${instruments.length})` },
+            ] as const);
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Quality Control: PDI Reports (JAI/IR/019) &amp; Hydro Certificates (JAI/HT/001)
-        </h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          4-Piece Lot PDI Reports with Heat Code / Sr. No. headers, Hydro Test Certificates &amp; NABL Calibration Gates.
-        </p>
-      </div>
+      {!lockedPo && (
+        <>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              Quality Control: PDI Reports (JAI/IR/019) &amp; Hydro Certificates (JAI/HT/001)
+            </h1>
+            <p className="text-sm text-slate-600 mt-0.5">
+              4-Piece Lot PDI Reports with Heat Code / Sr. No. headers, Hydro Test Certificates &amp; NABL Calibration Gates.
+            </p>
+          </div>
 
-      <ProcessTrackBar
-        track={track}
-        onTrackChange={(t) => {
-          setTrack(t);
-          if (t === "JSONS") {
-            setPdiForm((p) => ({
-              ...p,
-              format_code: "JAI/IR/023",
-              hydro_note: "Note:- Hydro test not done.",
-            }));
-          } else if (t === "KSB") {
-            setPdiForm((p) => ({
-              ...p,
-              format_code: "JAI/IR/019",
-              hydro_note: "Note:- Hydro test done at 25.5 kg/cm2",
-            }));
-          }
-        }}
-        activeStep={tab === "hydro" || tab === "lpt" ? 4 : 3}
-        poOptions={poOptions}
-        selectedPoId={selectedPoId}
-        onPoChange={(poId) => {
-          setSelectedPoId(poId);
-          setPdiPieceIds([]);
-          setHydroPieceIds([]);
-        }}
-        selectedPoLineId={selectedPoLineId}
-        onPoLineChange={(lineId) => {
-          setSelectedPoLineId(lineId);
-          setPdiPieceIds([]);
-          setHydroPieceIds([]);
-        }}
-        challanFilter={challanFilter}
-        onChallanFilterChange={setChallanFilter}
-      />
-
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            { id: "pdi", label: `Pre-Delivery Inspection (${pdiReports.length})` },
-            { id: "hydro", label: `Hydro Test (KSB — JAI/HT/001) (${hydroCerts.length})` },
-            { id: "lpt", label: `LPT Cert (JSONS — JAI/DP/001) (${lptCerts.length})` },
-            { id: "cal", label: `Calibration Gauges (${instruments.length})` },
-          ] as const
-        ).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => {
-              setTab(t.id);
-              setErr(null);
-              setOkMsg(null);
+          <ProcessTrackBar
+            track={track}
+            onTrackChange={(t) => {
+              setTrack(t);
+              if (t === "JSONS") {
+                setPdiForm((p) => ({
+                  ...p,
+                  format_code: "JAI/IR/023",
+                  hydro_note: "Note:- Hydro test not done.",
+                }));
+              } else if (t === "KSB") {
+                setPdiForm((p) => ({
+                  ...p,
+                  format_code: "JAI/IR/019",
+                  hydro_note: "Note:- Hydro test done at 25.5 kg/cm2",
+                }));
+              }
             }}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
-              tab === t.id
-                ? "bg-slate-900 text-white border-slate-900"
-                : "bg-white text-slate-700 border-slate-300"
-            }`}
+            activeStep={tab === "hydro" || tab === "lpt" ? 4 : 3}
+            poOptions={poOptions}
+            selectedPoId={selectedPoId}
+            onPoChange={(poId) => {
+              setSelectedPoId(poId);
+              setPdiPieceIds([]);
+              setHydroPieceIds([]);
+            }}
+            selectedPoLineId={selectedPoLineId}
+            onPoLineChange={(lineId) => {
+              setSelectedPoLineId(lineId);
+              setPdiPieceIds([]);
+              setHydroPieceIds([]);
+            }}
+            challanFilter={challanFilter}
+            onChallanFilterChange={setChallanFilter}
+          />
+        </>
+      )}
+
+      {lockedPo && activePo && activePo.lines.length > 1 && (
+        <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+          <span className="font-semibold text-slate-700">
+            Component Filter (PO {lockedPo.ksb_po_no}):
+          </span>
+          <select
+            value={selectedPoLineId}
+            onChange={(e) => {
+              setSelectedPoLineId(e.target.value);
+              setPdiPieceIds([]);
+              setHydroPieceIds([]);
+              setLptPieceIds([]);
+            }}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
           >
-            {t.label}
-          </button>
-        ))}
-      </div>
+            <option value="">All PO Components ({activePo.lines.length})</option>
+            {activePo.lines.map((l) => (
+              <option key={l.po_line_item_id} value={l.po_line_item_id}>
+                Item {l.line_item_no} · {l.component_name} ({l.size_label}) · {l.ksb_ordered_qty} Nos
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {visibleTabs.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {visibleTabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setTab(t.id);
+                setErr(null);
+                setOkMsg(null);
+              }}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
+                tab === t.id
+                  ? "bg-slate-900 text-white border-slate-900"
+                  : "bg-white text-slate-700 border-slate-300"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {err && (
         <div className="rounded bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
@@ -1323,7 +1417,7 @@ export function QualityClient({
                   </div>
                 </div>
               ))}
-              {hydroCerts.length === 0 && (
+              {filteredHydroCerts.length === 0 && (
                 <div className="text-xs text-slate-500">No Hydro Certificates issued yet.</div>
               )}
             </div>
@@ -1483,7 +1577,7 @@ export function QualityClient({
                 </button>
               </div>
             ))}
-            {lptCerts.length === 0 && (
+            {filteredLptCerts.length === 0 && (
               <div className="text-xs text-slate-500">No LPT Certificates issued yet.</div>
             )}
           </div>

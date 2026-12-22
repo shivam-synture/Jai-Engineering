@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   addPoLineItemAction,
   deletePoLineItemAction,
@@ -14,12 +14,20 @@ import type {
   DeliveryChallanRow,
   HydroCertificateRow,
   InspectionReportRow,
+  InstrumentRow,
+  LockedPoConfig,
   LptCertificateRow,
   PoBalanceRow,
   PoLineDetailRow,
+  PoOption,
   TaxInvoiceRow,
 } from "@/lib/dal/operations";
-import type { ComponentRecord } from "@/types/erp";
+import type { MasterLookupRow } from "@/lib/dal/masters";
+import type { OperatorOption } from "@/lib/dal/hrms";
+import type { ComponentRecord, Customer } from "@/types/erp";
+import { ProductionClient } from "@/app/dashboard/production/ProductionClient";
+import { QualityClient } from "@/app/dashboard/quality/QualityClient";
+import { DispatchClient } from "@/app/dashboard/dispatch/DispatchClient";
 import { ComponentCombobox } from "@/components/ComponentCombobox";
 import {
   buildInitialRegisterMeta,
@@ -66,6 +74,7 @@ type EnrichedLineItem = PoLineDetailRow & {
     size_label: string;
     base_drawing_no: string;
     drawing_rev: string | null;
+    inpir_format_code?: string | null;
   } | null;
   variant?: {
     id: string;
@@ -94,11 +103,16 @@ export function PoWorkspaceClient({
   balances,
   inwardBatches,
   pieces,
+  instruments = [],
   reports,
   hydroCerts,
   lptCerts,
   challans,
   invoices,
+  existingDocNos,
+  customers = [],
+  machineOptions = [],
+  operatorOptions = [],
   catalogComponents,
   paramsByComponent = {},
 }: {
@@ -107,18 +121,43 @@ export function PoWorkspaceClient({
   balances: PoBalanceRow[];
   inwardBatches: InwardBatchSummary[];
   pieces: CastingPieceRow[];
+  instruments?: InstrumentRow[];
   reports: InspectionReportRow[];
   hydroCerts: HydroCertificateRow[];
   lptCerts: LptCertificateRow[];
   challans: DeliveryChallanRow[];
   invoices: TaxInvoiceRow[];
+  existingDocNos?: LockedPoConfig["existingDocNos"];
+  customers?: Customer[];
+  machineOptions?: MasterLookupRow[];
+  operatorOptions?: OperatorOption[];
   catalogComponents: ComponentRecord[];
   paramsByComponent?: Record<string, ComponentParamRow[]>;
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const stageParam = Number(searchParams.get("stage") ?? "1");
+  const [activeStage, setActiveStage] = useState<1 | 2 | 3 | 4 | 5 | 6>(
+    stageParam >= 1 && stageParam <= 6 ? (stageParam as 1 | 2 | 3 | 4 | 5 | 6) : 1
+  );
   const [isPending, startTransition] = useTransition();
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
+
+  function switchStage(stage: 1 | 2 | 3 | 4 | 5 | 6) {
+    setActiveStage(stage);
+    setErr(null);
+    setOkMsg(null);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (stage === 1) {
+        url.searchParams.delete("stage");
+      } else {
+        url.searchParams.set("stage", String(stage));
+      }
+      window.history.replaceState(null, "", url.pathname + url.search);
+    }
+  }
 
   const track = po.flow_type === "FOUNDRY_MEDIATED" ? "JSONS" : "KSB";
   const balMap = new Map(balances.map((b) => [b.po_line_item_id, b]));
@@ -131,7 +170,7 @@ export function PoWorkspaceClient({
     line_item_no: String((lineItems.length + 1) * 10).padStart(5, "0"),
     component_id: firstComp?.id ?? "",
     variant_id: firstVar?.id ?? "",
-    ksb_ordered_qty: "0",
+    ksb_ordered_qty: "1",
     unit_rate_inr: String(firstVar?.job_work_rate_inr ?? 0),
     production_order_no: "",
     raw_material_code: firstVar?.raw_code ?? "",
@@ -174,9 +213,49 @@ export function PoWorkspaceClient({
     }));
   }
 
+  const lineStats = lineItems.map((ln) => {
+    const bal = balMap.get(ln.id);
+    const lineBatches = inwardBatches.filter((b) => b.po_line_item_id === ln.id);
+    const linePieces = pieces.filter((p) => p.po_line_item_id === ln.id);
+    const ordered = Number(ln.ksb_ordered_qty ?? 0);
+    const batchRecd = lineBatches.reduce((sum, b) => sum + (b.received_qty ?? 0), 0);
+    const recd =
+      bal?.qty_received_total ?? (lineBatches.length > 0 ? batchRecd : linePieces.length);
+    const disp = bal?.qty_dispatched_billable ?? 0;
+    const nbRet = bal?.qty_returned_nb ?? 0;
+    const balAtJai = bal?.bal_qty_at_jai ?? Math.max(0, recd - disp - nbRet);
+    const pendingInward = Math.max(0, ordered - recd);
+    const isFullyRecd = ordered > 0 && pendingInward === 0;
+    const canLogInward = ordered > 0 && pendingInward > 0;
+    return {
+      ln,
+      lineBatches,
+      linePieces,
+      ordered,
+      recd,
+      disp,
+      nbRet,
+      balAtJai,
+      pendingInward,
+      isFullyRecd,
+      canLogInward,
+    };
+  });
+  const lineStatMap = new Map(lineStats.map((s) => [s.ln.id, s]));
+
   function openInwardForLine(line: EnrichedLineItem) {
-    const bal = balMap.get(line.id);
-    const remaining = Math.max(1, (line.ksb_ordered_qty ?? 1) - (bal?.qty_received_total ?? 0));
+    const stat = lineStatMap.get(line.id);
+    const ordered = stat?.ordered ?? Number(line.ksb_ordered_qty ?? 0);
+    const recd = stat?.recd ?? 0;
+    const remaining = Math.max(0, ordered - recd);
+    if (ordered <= 0) {
+      setErr("Ordered Qty for this component is 0. Set Ordered Qty before logging inward.");
+      return;
+    }
+    if (remaining <= 0) {
+      setErr(`All ${ordered} ordered castings for Item ${line.line_item_no} are already received.`);
+      return;
+    }
     const qty = remaining;
     setInwardLine(line);
     setInwardForm({
@@ -264,6 +343,14 @@ export function PoWorkspaceClient({
   function handleSaveInward(e: React.FormEvent) {
     e.preventDefault();
     if (!inwardLine) return;
+    const stat = lineStatMap.get(inwardLine.id);
+    const pending = stat?.pendingInward ?? 0;
+    if (pending <= 0 || pieceDrafts.length > pending) {
+      setErr(
+        `Cannot log ${pieceDrafts.length} piece(s): only ${pending} pending inward against Ordered ${stat?.ordered ?? inwardLine.ksb_ordered_qty} (already Recd ${stat?.recd ?? 0}).`
+      );
+      return;
+    }
     setErr(null);
     startTransition(async () => {
       const res = await logInwardBatchAction({
@@ -290,13 +377,54 @@ export function PoWorkspaceClient({
     });
   }
 
-  const totalOrdered = balances.reduce((s, b) => s + (b.ksb_ordered_qty || 0), 0);
-  const totalRecd = balances.reduce((s, b) => s + (b.qty_received_total || 0), 0);
-  const totalDisp = balances.reduce((s, b) => s + (b.qty_dispatched_billable || 0), 0);
-  const totalBal = balances.reduce((s, b) => s + (b.bal_qty_at_jai || 0), 0);
+  const totalOrdered = lineStats.reduce((s, x) => s + x.ordered, 0);
+  const totalRecd = lineStats.reduce((s, x) => s + x.recd, 0);
+  const totalPendingInward = lineStats.reduce((s, x) => s + x.pendingInward, 0);
+  const totalDisp = lineStats.reduce((s, x) => s + x.disp, 0);
+  const totalBal = lineStats.reduce((s, x) => s + x.balAtJai, 0);
 
-  const inpirCount = reports.filter((r) => r.report_kind === "INPIR").length;
-  const pdiCount = reports.filter((r) => r.report_kind === "PDI").length;
+  const inpirReports = reports.filter((r) => r.report_kind === "INPIR");
+  const pdiReports = reports.filter((r) => r.report_kind === "PDI");
+  const inpirCount = inpirReports.length;
+  const pdiCount = pdiReports.length;
+
+  const lockedPo: LockedPoConfig = {
+    id: po.id,
+    ksb_po_no: po.ksb_po_no,
+    ksb_po_date: po.ksb_po_date,
+    foundry_po_ref: po.foundry_po_ref,
+    flow_type: po.flow_type,
+    customer_id: po.customer_id,
+    end_oem_id: po.end_oem_id,
+    existingDocNos,
+  };
+
+  const singlePoOptions: PoOption[] = [
+    {
+      id: po.id,
+      ksb_po_no: po.ksb_po_no,
+      ksb_po_date: po.ksb_po_date,
+      flow_type: po.flow_type,
+      customer_id: po.customer_id,
+      customer_name: po.customer?.short_name ?? "—",
+      end_oem_id: po.end_oem_id,
+      end_oem_name: po.end_oem?.short_name ?? "—",
+      priority: po.priority,
+      lines: lineItems.map((l) => ({
+        po_line_item_id: l.id,
+        line_item_no: l.line_item_no,
+        component_id: l.component_id,
+        component_name: l.component?.name ?? "Component",
+        size_label: l.component?.size_label ?? "",
+        base_drawing_no: l.component?.base_drawing_no ?? "",
+        drawing_rev: l.component?.drawing_rev ?? null,
+        inpir_format_code: l.component?.inpir_format_code ?? null,
+        in_code: l.variant?.in_code ?? null,
+        material_grade: l.variant?.material_grade ?? null,
+        ksb_ordered_qty: l.ksb_ordered_qty,
+      })),
+    },
+  ];
 
   // Group Our Challan traceability across PDI -> Hydro -> Delivery Challan -> Tax Invoice
   const challanNumbers = Array.from(
@@ -310,14 +438,22 @@ export function PoWorkspaceClient({
   return (
     <div className="space-y-5">
       {/* Top Breadcrumb & PO Header */}
+      <div className="mb-4">
+        <Link
+          href={`/dashboard/orders?track=${track}`}
+          className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 mb-1"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to Purchase Orders Ledger
+        </Link>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <Link
+          {/* <Link
             href={`/dashboard/orders?track=${track}`}
             className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 mb-1"
           >
             <ArrowLeft className="h-3.5 w-3.5" /> Back to Purchase Orders Ledger
-          </Link>
+          </Link> */}
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 font-mono">
               PO {po.ksb_po_no}
@@ -375,7 +511,15 @@ export function PoWorkspaceClient({
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-3">
           <div className="text-[11px] uppercase tracking-wider text-slate-500">Received</div>
-          <div className="text-xl font-bold text-blue-700 num">{totalRecd}</div>
+          <div className="text-xl font-bold text-blue-700 num">
+            {totalRecd}
+            <span className="text-xs font-normal text-slate-500"> / {totalOrdered}</span>
+          </div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            {totalOrdered > 0 && totalPendingInward === 0
+              ? "All ordered castings received"
+              : `${totalPendingInward} pending inward`}
+          </div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-3">
           <div className="text-[11px] uppercase tracking-wider text-slate-500">Dispatched</div>
@@ -387,240 +531,381 @@ export function PoWorkspaceClient({
         </div>
       </div>
 
-      {/* PO-Scoped 6-Stage Flow Links */}
+      {/* PO-Scoped 6-Stage Flow Stepper (all stages stay strictly inside this PO) */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
-        <div className="text-xs font-semibold text-slate-800">
-          PO-Scoped End-to-End Flow (All stages below open filtered strictly to PO {po.ksb_po_no})
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-800">
+            PO-Scoped End-to-End Flow — PO {po.ksb_po_no} ({track === "JSONS" ? "JSONS Foundry + LPT" : "KSB Direct + Hydro"})
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <button
+              type="button"
+              disabled={activeStage <= 1}
+              onClick={() => switchStage(Math.max(1, activeStage - 1) as 1 | 2 | 3 | 4 | 5 | 6)}
+              className="rounded border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            >
+              Prev Stage
+            </button>
+            <span className="font-mono text-slate-500 px-1">Stage {activeStage}/6</span>
+            <button
+              type="button"
+              disabled={activeStage >= 6}
+              onClick={() => switchStage(Math.min(6, activeStage + 1) as 1 | 2 | 3 | 4 | 5 | 6)}
+              className="rounded border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            >
+              Next Stage
+            </button>
+          </div>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
-          <div className="rounded-lg border border-blue-300 bg-blue-50 p-2.5">
-            <div className="font-semibold text-blue-900">1. PO &amp; Inward</div>
-            <div className="text-[11px] text-blue-700 mt-0.5">{pieces.length} pieces logged</div>
-          </div>
-          <Link
-            href={`/dashboard/production?track=${track}&po=${po.id}`}
-            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-blue-400 hover:bg-blue-50/40 transition"
-          >
-            <div className="font-semibold text-slate-900 flex items-center justify-between">
-              2. 1st Piece INPIR <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
-            </div>
-            <div className="text-[11px] text-slate-600 mt-0.5">{inpirCount} report(s)</div>
-          </Link>
-          <Link
-            href={`/dashboard/quality?track=${track}&po=${po.id}`}
-            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-blue-400 hover:bg-blue-50/40 transition"
-          >
-            <div className="font-semibold text-slate-900 flex items-center justify-between">
-              3. PDI Report <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
-            </div>
-            <div className="text-[11px] text-slate-600 mt-0.5">{pdiCount} report(s)</div>
-          </Link>
-          <Link
-            href={`/dashboard/quality?track=${track}&po=${po.id}&tab=${track === "JSONS" ? "lpt" : "hydro"}`}
-            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-teal-400 hover:bg-teal-50/40 transition"
-          >
-            <div className="font-semibold text-slate-900 flex items-center justify-between">
-              4. {track === "JSONS" ? "LPT Cert" : "Hydro Test"}{" "}
-              <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
-            </div>
-            <div className="text-[11px] text-slate-600 mt-0.5">
-              {track === "JSONS" ? lptCerts.length : hydroCerts.length} cert(s)
-            </div>
-          </Link>
-          <Link
-            href={`/dashboard/dispatch?track=${track}&po=${po.id}`}
-            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-indigo-400 hover:bg-indigo-50/40 transition"
-          >
-            <div className="font-semibold text-slate-900 flex items-center justify-between">
-              5. Delivery Challan <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
-            </div>
-            <div className="text-[11px] text-slate-600 mt-0.5">{challans.length} challan(s)</div>
-          </Link>
-          <Link
-            href={`/dashboard/dispatch?track=${track}&po=${po.id}&tab=invoice`}
-            className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 hover:border-emerald-400 hover:bg-emerald-50/40 transition"
-          >
-            <div className="font-semibold text-slate-900 flex items-center justify-between">
-              6. Tax Invoice <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
-            </div>
-            <div className="text-[11px] text-slate-600 mt-0.5">{invoices.length} invoice(s)</div>
-          </Link>
-        </div>
-      </div>
-
-      {/* PO Components Table */}
-      <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Components in PO {po.ksb_po_no} ({lineItems.length})
-          </h2>
-        </div>
-        <table className="w-full text-left text-xs border-collapse">
-          <thead>
-            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider">
-              <th className="py-2.5 px-3">Item</th>
-              <th className="py-2.5 px-3">Component &amp; Drawing</th>
-              <th className="py-2.5 px-3">Material / IN Code</th>
-              <th className="py-2.5 px-3 text-right">Ordered</th>
-              <th className="py-2.5 px-3 text-right">Recd</th>
-              <th className="py-2.5 px-3 text-right">Disp</th>
-              <th className="py-2.5 px-3 text-right">Bal @ Jai</th>
-              <th className="py-2.5 px-3 text-right">Rate</th>
-              <th className="py-2.5 px-3 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-200">
-            {lineItems.map((ln) => {
-              const bal = balMap.get(ln.id);
-              const lineBatches = inwardBatches.filter((b) => b.po_line_item_id === ln.id);
-              return (
-                <tr key={ln.id} className="hover:bg-slate-50">
-                  <td className="py-2.5 px-3 font-mono font-semibold">{ln.line_item_no}</td>
-                  <td className="py-2.5 px-3">
-                    <div className="font-semibold text-slate-900">
-                      {ln.component?.name} ({ln.component?.size_label})
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-500">
-                      {ln.component?.base_drawing_no} {ln.component?.drawing_rev}
-                    </div>
-                  </td>
-                  <td className="py-2.5 px-3 font-mono text-[11px]">
-                    {ln.variant?.material_grade ?? "—"} · {ln.variant?.in_code ?? "—"}
-                  </td>
-                  <td className="py-2.5 px-3 text-right num font-semibold">{ln.ksb_ordered_qty}</td>
-                  <td className="py-2.5 px-3 text-right num">{bal?.qty_received_total ?? 0}</td>
-                  <td className="py-2.5 px-3 text-right num text-emerald-700 font-semibold">
-                    {bal?.qty_dispatched_billable ?? 0}
-                  </td>
-                  <td className="py-2.5 px-3 text-right num font-bold text-indigo-700">
-                    {bal?.bal_qty_at_jai ?? 0}
-                  </td>
-                  <td className="py-2.5 px-3 text-right num">
-                    ₹{Number(ln.unit_rate_inr).toLocaleString("en-IN")}
-                  </td>
-                  <td className="py-2.5 px-3 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openInwardForLine(ln)}
-                        className="inline-flex items-center gap-1 rounded bg-blue-50 border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
-                      >
-                        <PackagePlus className="h-3.5 w-3.5" /> Log Inward
-                      </button>
-                      {lineBatches.length === 0 && lineItems.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteLine(ln.id)}
-                          disabled={isPending}
-                          className="rounded border border-rose-200 bg-rose-50 p-1 text-rose-600 hover:bg-rose-100"
-                          title="Remove component from PO"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Our Challan No. Traceability Matrix */}
-      <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-          Challan &amp; Lot Traceability for PO {po.ksb_po_no}
-        </h2>
-        {challanNumbers.length === 0 ? (
-          <div className="text-xs text-slate-500">
-            No Our Challan No. lots recorded yet. Create a PDI Report, Hydro Certificate, or Delivery Challan for this PO to see lot traceability here.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-            {challanNumbers.map((chNo) => {
-              const chReports = reports.filter((r) => r.challan_no === chNo);
-              const chHydro = hydroCerts.filter((h) => h.challan_no === chNo);
-              const chDc = challans.find((c) => c.challan_no === chNo);
-              const chInv = chDc ? invoices.find((i) => i.challan_id === chDc.id) : undefined;
-              return (
+          {(
+            [
+              {
+                stage: 1 as const,
+                title: "1. PO & Inward",
+                sub: `${pieces.length} pieces logged`,
+              },
+              {
+                stage: 2 as const,
+                title: "2. 1st Piece INPIR",
+                sub: `${inpirCount} report(s)`,
+              },
+              {
+                stage: 3 as const,
+                title: "3. PDI Report",
+                sub: `${pdiCount} report(s)`,
+              },
+              {
+                stage: 4 as const,
+                title: track === "JSONS" ? "4. LPT Cert" : "4. Hydro Test",
+                sub: `${track === "JSONS" ? lptCerts.length : hydroCerts.length} cert(s)`,
+              },
+              {
+                stage: 5 as const,
+                title: "5. Delivery Challan",
+                sub: `${challans.length} challan(s)`,
+              },
+              {
+                stage: 6 as const,
+                title: "6. Tax Invoice",
+                sub: `${invoices.length} invoice(s)`,
+              },
+            ] as const
+          ).map((step) => {
+            const isCurrent = activeStage === step.stage;
+            return (
+              <button
+                key={step.stage}
+                type="button"
+                onClick={() => switchStage(step.stage)}
+                className={`text-left rounded-lg border p-2.5 transition ${isCurrent
+                  ? "border-blue-500 bg-blue-50 ring-2 ring-blue-500/20"
+                  : "border-slate-200 bg-slate-50 hover:border-blue-300 hover:bg-blue-50/40"
+                  }`}
+              >
                 <div
-                  key={chNo}
-                  className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-1.5"
+                  className={`font-semibold flex items-center justify-between ${isCurrent ? "text-blue-900" : "text-slate-900"
+                    }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-slate-900">Challan {chNo}</span>
-                    {chInv ? (
-                      <span className="rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.5 text-[10px] font-semibold">
-                        Invoiced {chInv.invoice_no}
-                      </span>
-                    ) : chDc ? (
-                      <span className="rounded bg-indigo-100 text-indigo-800 px-1.5 py-0.5 text-[10px] font-semibold">
-                        DC Issued
-                      </span>
-                    ) : (
-                      <span className="rounded bg-amber-100 text-amber-800 px-1.5 py-0.5 text-[10px] font-semibold">
-                        In QC
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-slate-600 space-y-0.5">
-                    <div className="flex items-center gap-1">
-                      <ClipboardCheck className="h-3 w-3 text-blue-600" />
-                      PDI: {chReports.map((r) => r.report_no).join(", ") || "Pending"}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Gauge className="h-3 w-3 text-teal-600" />
-                      Hydro: {chHydro.map((h) => h.certificate_no).join(", ") || "Pending"}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Truck className="h-3 w-3 text-indigo-600" />
-                      DC: {chDc ? `${chDc.challan_no} (${chDc.ok_qty} OK)` : "Pending"}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <FileText className="h-3 w-3 text-emerald-600" />
-                      Invoice: {chInv ? `${chInv.invoice_no} (₹${Number(chInv.grand_total_inr).toLocaleString("en-IN")})` : "Pending"}
-                    </div>
-                  </div>
+                  <span>{step.title}</span>
+                  <ArrowRight
+                    className={`h-3.5 w-3.5 ${isCurrent ? "text-blue-600" : "text-slate-400"}`}
+                  />
                 </div>
-              );
-            })}
-          </div>
-        )}
+                <div
+                  className={`text-[11px] mt-0.5 ${isCurrent ? "text-blue-700 font-medium" : "text-slate-600"
+                    }`}
+                >
+                  {step.sub}
+                </div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Serialized Pieces for this PO */}
-      <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-            <Wrench className="h-4 w-4 text-blue-600" />
-            Serialized Castings in PO {po.ksb_po_no} ({pieces.length})
-          </h2>
-        </div>
-        {pieces.length === 0 ? (
-          <div className="text-xs text-slate-500">
-            No inward pieces logged yet. Click <strong>Log Inward</strong> on any PO Component above.
+      {activeStage === 1 && (
+        <>
+          {/* PO Components Table */}
+          <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Components in PO {po.ksb_po_no} ({lineItems.length})
+              </h2>
+            </div>
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider">
+                  <th className="py-2.5 px-3">Item</th>
+                  <th className="py-2.5 px-3">Component &amp; Drawing</th>
+                  <th className="py-2.5 px-3">Material / IN Code</th>
+                  <th className="py-2.5 px-3 text-right">Ordered</th>
+                  <th className="py-2.5 px-3 text-right">Recd</th>
+                  <th className="py-2.5 px-3 text-right">Pending</th>
+                  <th className="py-2.5 px-3 text-right">Disp</th>
+                  <th className="py-2.5 px-3 text-right">Bal @ Jai</th>
+                  <th className="py-2.5 px-3 text-right">Rate</th>
+                  <th className="py-2.5 px-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {lineStats.map((st) => {
+                  const {
+                    ln,
+                    lineBatches,
+                    ordered,
+                    recd,
+                    disp,
+                    balAtJai,
+                    pendingInward,
+                    isFullyRecd,
+                    canLogInward,
+                  } = st;
+                  return (
+                    <tr key={ln.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-3 font-mono font-semibold">{ln.line_item_no}</td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-semibold text-slate-900">
+                          {ln.component?.name} ({ln.component?.size_label})
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500">
+                          {ln.component?.base_drawing_no} {ln.component?.drawing_rev}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[11px]">
+                        {ln.variant?.material_grade ?? "—"} · {ln.variant?.in_code ?? "—"}
+                      </td>
+                      <td className="py-2.5 px-3 text-right num font-semibold">{ordered}</td>
+                      <td className="py-2.5 px-3 text-right num">{recd}</td>
+                      <td className="py-2.5 px-3 text-right num font-semibold">
+                        {pendingInward > 0 ? (
+                          <span className="text-amber-700">{pendingInward}</span>
+                        ) : (
+                          <span className="text-emerald-700">0</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right num text-emerald-700 font-semibold">
+                        {disp}
+                      </td>
+                      <td className="py-2.5 px-3 text-right num font-bold text-indigo-700">
+                        {balAtJai}
+                      </td>
+                      <td className="py-2.5 px-3 text-right num">
+                        ₹{Number(ln.unit_rate_inr).toLocaleString("en-IN")}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {canLogInward ? (
+                            <button
+                              type="button"
+                              onClick={() => openInwardForLine(ln)}
+                              className="inline-flex items-center gap-1 rounded bg-blue-50 border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                              title={`Pending Inward: ${pendingInward} of ${ordered}`}
+                            >
+                              <PackagePlus className="h-3.5 w-3.5" /> Log Inward ({pendingInward})
+                            </button>
+                          ) : isFullyRecd ? (
+                            <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-2 py-1 text-[11px] font-medium text-emerald-700">
+                              <CheckCircle2 className="h-3.5 w-3.5" /> All Recd ({recd}/{ordered})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded bg-slate-100 border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600">
+                              Ordered Qty: 0
+                            </span>
+                          )}
+                          {lineBatches.length === 0 && lineItems.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteLine(ln.id)}
+                              disabled={isPending}
+                              className="rounded border border-rose-200 bg-rose-50 p-1 text-rose-600 hover:bg-rose-100"
+                              title="Remove component from PO"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-            {pieces.map((p) => (
-              <div key={p.id} className="rounded border border-slate-200 bg-slate-50/50 p-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono font-bold text-slate-900">Sr.No.{p.jai_serial_no}</span>
-                  <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold">
-                    {p.current_status}
-                  </span>
-                </div>
-                <div className="mt-1 text-[11px] text-slate-700 truncate">
-                  {p.po_line?.component?.name} ({p.po_line?.component?.size_label})
-                </div>
-                <div className="text-[11px] text-slate-500 font-mono">Heat: {p.heat_no}</div>
+
+          {/* Our Challan No. Traceability Matrix */}
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              Challan &amp; Lot Traceability for PO {po.ksb_po_no}
+            </h2>
+            {challanNumbers.length === 0 ? (
+              <div className="text-xs text-slate-500">
+                No Our Challan No. lots recorded yet. Create a PDI Report, Hydro Certificate, or Delivery Challan for this PO to see lot traceability here.
               </div>
-            ))}
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                {challanNumbers.map((chNo) => {
+                  const chReports = reports.filter((r) => r.challan_no === chNo);
+                  const chHydro = hydroCerts.filter((h) => h.challan_no === chNo);
+                  const chDc = challans.find((c) => c.challan_no === chNo);
+                  const chInv = chDc ? invoices.find((i) => i.challan_id === chDc.id) : undefined;
+                  return (
+                    <div
+                      key={chNo}
+                      className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono font-bold text-slate-900">Challan {chNo}</span>
+                        {chInv ? (
+                          <span className="rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.5 text-[10px] font-semibold">
+                            Invoiced {chInv.invoice_no}
+                          </span>
+                        ) : chDc ? (
+                          <span className="rounded bg-indigo-100 text-indigo-800 px-1.5 py-0.5 text-[10px] font-semibold">
+                            DC Issued
+                          </span>
+                        ) : (
+                          <span className="rounded bg-amber-100 text-amber-800 px-1.5 py-0.5 text-[10px] font-semibold">
+                            In QC
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-600 space-y-0.5">
+                        <div className="flex items-center gap-1">
+                          <ClipboardCheck className="h-3 w-3 text-blue-600" />
+                          PDI: {chReports.map((r) => r.report_no).join(", ") || "Pending"}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Gauge className="h-3 w-3 text-teal-600" />
+                          Hydro: {chHydro.map((h) => h.certificate_no).join(", ") || "Pending"}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Truck className="h-3 w-3 text-indigo-600" />
+                          DC: {chDc ? `${chDc.challan_no} (${chDc.ok_qty} OK)` : "Pending"}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <FileText className="h-3 w-3 text-emerald-600" />
+                          Invoice: {chInv ? `${chInv.invoice_no} (₹${Number(chInv.grand_total_inr).toLocaleString("en-IN")})` : "Pending"}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+
+          {/* Serialized Pieces for this PO */}
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <Wrench className="h-4 w-4 text-blue-600" />
+                Serialized Castings in PO {po.ksb_po_no} ({pieces.length})
+              </h2>
+            </div>
+            {pieces.length === 0 ? (
+              <div className="text-xs text-slate-500">
+                No inward pieces logged yet. Click <strong>Log Inward</strong> on any PO Component above.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                {pieces.map((p) => (
+                  <div key={p.id} className="rounded border border-slate-200 bg-slate-50/50 p-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-bold text-slate-900">Sr.No.{p.jai_serial_no}</span>
+                      <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold">
+                        {p.current_status}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-700 truncate">
+                      {p.po_line?.component?.name} ({p.po_line?.component?.size_label})
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono">Heat: {p.heat_no}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {activeStage === 2 && (
+        <ProductionClient
+          key={`po-${po.id}-stage-2`}
+          pieces={pieces}
+          inpirReports={inpirReports}
+          customers={customers}
+          paramsByComponent={paramsByComponent}
+          poOptions={singlePoOptions}
+          machineOptions={machineOptions}
+          operatorOptions={operatorOptions}
+          source="supabase"
+          lockedPo={lockedPo}
+        />
+      )}
+
+      {activeStage === 3 && (
+        <QualityClient
+          key={`po-${po.id}-stage-3`}
+          pieces={pieces}
+          pdiReports={pdiReports}
+          hydroCerts={hydroCerts}
+          lptCerts={lptCerts}
+          instruments={instruments}
+          customers={customers}
+          paramsByComponent={paramsByComponent}
+          poOptions={singlePoOptions}
+          source="supabase"
+          lockedPo={lockedPo}
+          forcedTab="pdi"
+        />
+      )}
+
+      {activeStage === 4 && (
+        <QualityClient
+          key={`po-${po.id}-stage-4-${track}`}
+          pieces={pieces}
+          pdiReports={pdiReports}
+          hydroCerts={hydroCerts}
+          lptCerts={lptCerts}
+          instruments={instruments}
+          customers={customers}
+          paramsByComponent={paramsByComponent}
+          poOptions={singlePoOptions}
+          source="supabase"
+          lockedPo={lockedPo}
+          forcedTab={track === "JSONS" ? "lpt" : "hydro"}
+        />
+      )}
+
+      {activeStage === 5 && (
+        <DispatchClient
+          key={`po-${po.id}-stage-5`}
+          pieces={pieces}
+          challans={challans}
+          invoices={invoices}
+          customers={customers}
+          poOptions={singlePoOptions}
+          source="supabase"
+          lockedPo={lockedPo}
+          forcedTab="challans"
+        />
+      )}
+
+      {activeStage === 6 && (
+        <DispatchClient
+          key={`po-${po.id}-stage-6`}
+          pieces={pieces}
+          challans={challans}
+          invoices={invoices}
+          customers={customers}
+          poOptions={singlePoOptions}
+          source="supabase"
+          lockedPo={lockedPo}
+          forcedTab="invoices"
+        />
+      )}
 
       {/* Add Component to PO Modal */}
       {addCompOpen && (
@@ -733,7 +1018,10 @@ export function PoWorkspaceClient({
       )}
 
       {/* Log Inward Modal */}
-      {inwardLine && (
+      {inwardLine && (() => {
+        const inwardStat = lineStatMap.get(inwardLine.id);
+        const maxAllowedQty = Math.max(1, inwardStat?.pendingInward ?? 1);
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveInward}
@@ -745,7 +1033,10 @@ export function PoWorkspaceClient({
                   Log Inward — {inwardLine.component?.name} ({inwardLine.component?.size_label})
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  PO {po.ksb_po_no} · Item {inwardLine.line_item_no}
+                  PO {po.ksb_po_no} · Item {inwardLine.line_item_no} · Ordered:{" "}
+                  <strong>{inwardStat?.ordered ?? inwardLine.ksb_ordered_qty}</strong> · Recd:{" "}
+                  <strong>{inwardStat?.recd ?? 0}</strong> · Pending:{" "}
+                  <strong className="text-blue-700">{inwardStat?.pendingInward ?? 0}</strong>
                 </p>
               </div>
               <button type="button" onClick={() => setInwardLine(null)}>
@@ -778,15 +1069,17 @@ export function PoWorkspaceClient({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Qty *</label>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Qty * (max {maxAllowedQty})
+                </label>
                 <input
                   required
                   type="number"
                   min={1}
-                  max={1000}
+                  max={maxAllowedQty}
                   value={inwardForm.qty}
                   onChange={(e) => {
-                    const q = Math.max(1, Math.min(1000, Number(e.target.value) || 1));
+                    const q = Math.max(1, Math.min(maxAllowedQty, Number(e.target.value) || 1));
                     setInwardForm((p) => ({ ...p, qty: q }));
                     setPieceDrafts(
                       buildDrafts(inwardForm.start_sr_no, q, inwardForm.default_heat, inwardLine)
@@ -896,7 +1189,8 @@ export function PoWorkspaceClient({
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

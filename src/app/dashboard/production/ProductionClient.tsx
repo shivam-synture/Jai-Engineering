@@ -11,6 +11,7 @@ import type {
   CastingPieceRow,
   ComponentParamRow,
   InspectionReportRow,
+  LockedPoConfig,
   PoOption,
 } from "@/lib/dal/operations";
 import type { MasterLookupRow } from "@/lib/dal/masters";
@@ -42,6 +43,7 @@ export function ProductionClient({
   machineOptions = [],
   operatorOptions = [],
   source,
+  lockedPo,
 }: {
   pieces: CastingPieceRow[];
   inpirReports: InspectionReportRow[];
@@ -51,16 +53,29 @@ export function ProductionClient({
   machineOptions?: MasterLookupRow[];
   operatorOptions?: OperatorOption[];
   source: "supabase" | "preview";
+  lockedPo?: LockedPoConfig;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
   const [track, setTrack] = useState<CustomerTrack>(
-    initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
+    lockedPo
+      ? lockedPo.flow_type === "FOUNDRY_MEDIATED"
+        ? "JSONS"
+        : "KSB"
+      : initialTrack === "KSB" || initialTrack === "JSONS"
+        ? initialTrack
+        : "ALL"
   );
-  const [selectedPoId, setSelectedPoId] = useState<string>(searchParams.get("po") ?? "");
-  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(searchParams.get("poLine") ?? "");
-  const [challanFilter, setChallanFilter] = useState<string>(searchParams.get("challan") ?? "");
+  const [selectedPoId, setSelectedPoId] = useState<string>(
+    lockedPo ? lockedPo.id : (searchParams.get("po") ?? "")
+  );
+  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(
+    lockedPo ? "" : (searchParams.get("poLine") ?? "")
+  );
+  const [challanFilter, setChallanFilter] = useState<string>(
+    lockedPo ? "" : (searchParams.get("challan") ?? "")
+  );
   const [isPending, startTransition] = useTransition();
   const [tab, setTab] = useState<"inpir" | "pieces">("inpir");
   const [printReport, setPrintReport] = useState<InspectionReportRow | null>(null);
@@ -139,8 +154,10 @@ export function ProductionClient({
 
   const [reportNo, setReportNo] = useState(() =>
     nextDocNo(
-      inpirReports.map((r) => r.report_no),
-      track === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028"
+      lockedPo?.existingDocNos?.inpir ?? inpirReports.map((r) => r.report_no),
+      (lockedPo ? lockedPo.flow_type === "FOUNDRY_MEDIATED" : track === "JSONS")
+        ? "JAI/INPIR/036"
+        : "JAI/INPIR/028"
     )
   );
   const [opStartDate, setOpStartDate] = useState(
@@ -241,30 +258,54 @@ export function ProductionClient({
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Shop-Floor Machining &amp; 1st Piece Inspection (JAI/INPIR/028)
-        </h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          In-Process 1st Piece Inspection with Machine No. &amp; Operator tracking, plus piece-level status updates.
-        </p>
-      </div>
+      {!lockedPo && (
+        <>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              Shop-Floor Machining &amp; 1st Piece Inspection (JAI/INPIR/028)
+            </h1>
+            <p className="text-sm text-slate-600 mt-0.5">
+              In-Process 1st Piece Inspection with Machine No. &amp; Operator tracking, plus piece-level status updates.
+            </p>
+          </div>
 
-      <ProcessTrackBar
-        track={track}
-        onTrackChange={(t) => {
-          setTrack(t);
-          setReportNo(t === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028");
-        }}
-        activeStep={2}
-        poOptions={poOptions}
-        selectedPoId={selectedPoId}
-        onPoChange={setSelectedPoId}
-        selectedPoLineId={selectedPoLineId}
-        onPoLineChange={setSelectedPoLineId}
-        challanFilter={challanFilter}
-        onChallanFilterChange={setChallanFilter}
-      />
+          <ProcessTrackBar
+            track={track}
+            onTrackChange={(t) => {
+              setTrack(t);
+              setReportNo(t === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028");
+            }}
+            activeStep={2}
+            poOptions={poOptions}
+            selectedPoId={selectedPoId}
+            onPoChange={setSelectedPoId}
+            selectedPoLineId={selectedPoLineId}
+            onPoLineChange={setSelectedPoLineId}
+            challanFilter={challanFilter}
+            onChallanFilterChange={setChallanFilter}
+          />
+        </>
+      )}
+
+      {lockedPo && activePo && activePo.lines.length > 1 && (
+        <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+          <span className="font-semibold text-slate-700">
+            Component Filter (PO {lockedPo.ksb_po_no}):
+          </span>
+          <select
+            value={selectedPoLineId}
+            onChange={(e) => setSelectedPoLineId(e.target.value)}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All PO Components ({activePo.lines.length})</option>
+            {activePo.lines.map((l) => (
+              <option key={l.po_line_item_id} value={l.po_line_item_id}>
+                Item {l.line_item_no} · {l.component_name} ({l.size_label}) · {l.ksb_ordered_qty} Nos
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2">
         <button

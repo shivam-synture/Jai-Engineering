@@ -9,6 +9,7 @@ import {
 import type {
   CastingPieceRow,
   DeliveryChallanRow,
+  LockedPoConfig,
   PoOption,
   TaxInvoiceRow,
 } from "@/lib/dal/operations";
@@ -26,6 +27,8 @@ export function DispatchClient({
   customers,
   poOptions,
   source,
+  lockedPo,
+  forcedTab,
 }: {
   pieces: CastingPieceRow[];
   challans: DeliveryChallanRow[];
@@ -33,17 +36,31 @@ export function DispatchClient({
   customers: Customer[];
   poOptions: PoOption[];
   source: "supabase" | "preview";
+  lockedPo?: LockedPoConfig;
+  forcedTab?: "challans" | "invoices";
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
-  const initialTab = searchParams.get("tab");
+  const initialTab = forcedTab ?? searchParams.get("tab");
   const [track, setTrack] = useState<CustomerTrack>(
-    initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
+    lockedPo
+      ? lockedPo.flow_type === "FOUNDRY_MEDIATED"
+        ? "JSONS"
+        : "KSB"
+      : initialTrack === "KSB" || initialTrack === "JSONS"
+        ? initialTrack
+        : "ALL"
   );
-  const [selectedPoId, setSelectedPoId] = useState<string>(searchParams.get("po") ?? "");
-  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(searchParams.get("poLine") ?? "");
-  const [challanFilter, setChallanFilter] = useState<string>(searchParams.get("challan") ?? "");
+  const [selectedPoId, setSelectedPoId] = useState<string>(
+    lockedPo ? lockedPo.id : (searchParams.get("po") ?? "")
+  );
+  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(
+    lockedPo ? "" : (searchParams.get("poLine") ?? "")
+  );
+  const [challanFilter, setChallanFilter] = useState<string>(
+    lockedPo ? "" : (searchParams.get("challan") ?? "")
+  );
   const [isPending, startTransition] = useTransition();
   const [tab, setTab] = useState<"challans" | "invoices">(
     initialTab === "invoice" || initialTab === "invoices" ? "invoices" : "challans"
@@ -70,65 +87,114 @@ export function DispatchClient({
   const [selectedPieceIds, setSelectedPieceIds] = useState<string[]>([]);
   const [chForm, setChForm] = useState(() => ({
     challan_no: nextDocNo(
-      challans.map((c) => c.challan_no),
+      lockedPo?.existingDocNos?.challan ?? challans.map((c) => c.challan_no),
       "26/645"
     ),
     challan_kind: "JOB_WORK_REGULAR" as "JOB_WORK_REGULAR" | "NON_BILLABLE_RETURN",
     challan_date: new Date().toISOString().slice(0, 10),
-    consignee_id: customers[1]?.id ?? customers[0]?.id ?? "",
-    po_no: "",
-    po_date: "",
-    jsons_po_no: "",
-    product_code: "",
-    draw_ref_no: "",
+    consignee_id: lockedPo?.customer_id ?? customers[1]?.id ?? customers[0]?.id ?? "",
+    po_no: lockedPo?.ksb_po_no ?? "",
+    po_date: lockedPo?.ksb_po_date ?? "",
+    jsons_po_no:
+      lockedPo?.foundry_po_ref ??
+      dispatchablePieces[0]?.jsons_po_seq_ref ??
+      dispatchablePieces[0]?.po_line?.jsons_po_seq_no ??
+      "",
+    product_code: dispatchablePieces[0]?.po_line?.product_code ?? "",
+    draw_ref_no: dispatchablePieces[0]?.po_line?.draw_ref_no ?? "",
     vehicle_no: "",
     ok_qty: 0,
     crack_qty: 0,
-    raw_code_ref: "",
+    raw_code_ref:
+      dispatchablePieces[0]?.po_line?.raw_material_code ??
+      dispatchablePieces[0]?.po_line?.variant?.raw_code ??
+      "",
     remarks: "",
   }));
 
+  const poPieceIds = new Set(
+    pieces
+      .filter((p) => !activePo || p.po_line?.purchase_order?.id === activePo.id)
+      .map((p) => p.id)
+  );
   const filteredChallans = challans.filter((c) => {
-    if (activePo && c.po_no && c.po_no !== activePo.ksb_po_no) return false;
+    if (activePo) {
+      const matchedByPiece = (c.pieces ?? []).some(
+        (cp) => cp.piece?.id && poPieceIds.has(cp.piece.id)
+      );
+      const matchedByPo =
+        Boolean(c.po_no) &&
+        (c.po_no === activePo.ksb_po_no || c.po_no!.startsWith(`${activePo.ksb_po_no}/`));
+      if (!matchedByPiece && !matchedByPo) return false;
+    }
     if (challanFilter && !c.challan_no.toLowerCase().includes(challanFilter.toLowerCase())) {
       return false;
     }
     return true;
   });
+  const poChallanIds = new Set(filteredChallans.map((c) => c.id));
   const filteredInvoices = invoices.filter((inv) => {
-    if (
-      activePo &&
-      inv.po_no !== activePo.ksb_po_no &&
-      inv.ksb_po_no !== activePo.ksb_po_no
-    ) {
-      return false;
+    if (activePo) {
+      const matchesPo =
+        inv.po_no === activePo.ksb_po_no ||
+        inv.ksb_po_no === activePo.ksb_po_no ||
+        poChallanIds.has(inv.challan_id);
+      if (!matchesPo) return false;
     }
     return true;
   });
   const billableChallans = filteredChallans.filter(
     (c) => c.challan_kind === "JOB_WORK_REGULAR"
   );
-  const [invForm, setInvForm] = useState(() => ({
-    invoice_no: nextDocNo(
-      invoices.map((i) => i.invoice_no),
-      "26-27/645"
-    ),
-    invoice_date: new Date().toISOString().slice(0, 10),
-    challan_id: billableChallans[0]?.id ?? "",
-    customer_id: billableChallans[0]?.consignee_id ?? customers[1]?.id ?? customers[0]?.id ?? "",
-    po_no: billableChallans[0]?.po_no ?? "",
-    po_date: billableChallans[0]?.po_date ?? "",
-    ksb_po_no: "",
-    product_code: "",
-    draw_ref_no: "",
-    hsn_code: "",
-    material_description: "",
-    quantity: 4,
-    rate_inr: 4285,
-    sgst_rate: 9,
-    cgst_rate: 9,
-    igst_rate: 0,
-  }));
+
+  function buildInvoiceFieldsFromChallan(ch: DeliveryChallanRow, fallbackRate: number) {
+    const firstPiece = ch.pieces?.[0]?.piece;
+    const comp = firstPiece?.po_line?.component;
+    const varnt = firstPiece?.po_line?.variant;
+    const qty = (ch.ok_qty ?? 0) + (ch.crack_qty ?? 0) || ch.pieces?.length || 1;
+    const desc = comp
+      ? `${comp.name.toUpperCase()} ${comp.size_label} (${varnt?.material_grade ?? "FG260"})\nDRG NO - ${comp.base_drawing_no} ${comp.drawing_rev ?? ""}\n(${varnt?.in_code ?? ""})${ch.draw_ref_no ? `\n${ch.draw_ref_no}` : ""}${ch.product_code ? `\nPC-${ch.product_code}` : ""}`
+      : "JOB WORK MACHINING";
+    return {
+      challan_id: ch.id,
+      customer_id: ch.consignee_id,
+      po_no: ch.jsons_po_no || ch.po_no || lockedPo?.ksb_po_no || "",
+      ksb_po_no: ch.jsons_po_no ? (ch.po_no ?? lockedPo?.ksb_po_no ?? "") : "",
+      po_date: ch.po_date ?? lockedPo?.ksb_po_date ?? "",
+      product_code: ch.product_code ?? "",
+      draw_ref_no: ch.draw_ref_no ?? "",
+      material_description: desc.trim(),
+      quantity: qty,
+      rate_inr: Number(firstPiece?.po_line?.unit_rate_inr ?? fallbackRate),
+    };
+  }
+
+  const [invForm, setInvForm] = useState(() => {
+    const firstCh = billableChallans[0];
+    const base = {
+      invoice_no: nextDocNo(
+        lockedPo?.existingDocNos?.invoice ?? invoices.map((i) => i.invoice_no),
+        "26-27/645"
+      ),
+      invoice_date: new Date().toISOString().slice(0, 10),
+      challan_id: firstCh?.id ?? "",
+      customer_id:
+        firstCh?.consignee_id ?? lockedPo?.customer_id ?? customers[1]?.id ?? customers[0]?.id ?? "",
+      po_no: firstCh?.po_no ?? lockedPo?.ksb_po_no ?? "",
+      po_date: firstCh?.po_date ?? lockedPo?.ksb_po_date ?? "",
+      ksb_po_no: "",
+      product_code: "",
+      draw_ref_no: "",
+      hsn_code: "",
+      material_description: "",
+      quantity: 4,
+      rate_inr: 4285,
+      sgst_rate: 9,
+      cgst_rate: 9,
+      igst_rate: 0,
+    };
+    return firstCh ? { ...base, ...buildInvoiceFieldsFromChallan(firstCh, base.rate_inr) } : base;
+  });
 
   function togglePiece(id: string) {
     const next = selectedPieceIds.includes(id)
@@ -163,25 +229,9 @@ export function DispatchClient({
       setInvForm((p) => ({ ...p, challan_id: challanId }));
       return;
     }
-    const firstPiece = ch.pieces?.[0]?.piece;
-    const comp = firstPiece?.po_line?.component;
-    const varnt = firstPiece?.po_line?.variant;
-    const qty = (ch.ok_qty ?? 0) + (ch.crack_qty ?? 0) || ch.pieces?.length || 1;
-    const desc = comp
-      ? `${comp.name.toUpperCase()} ${comp.size_label} (${varnt?.material_grade ?? "FG260"})\nDRG NO - ${comp.base_drawing_no} ${comp.drawing_rev ?? ""}\n(${varnt?.in_code ?? ""})${ch.draw_ref_no ? `\n${ch.draw_ref_no}` : ""}${ch.product_code ? `\nPC-${ch.product_code}` : ""}`
-      : "JOB WORK MACHINING";
     setInvForm((p) => ({
       ...p,
-      challan_id: challanId,
-      customer_id: ch.consignee_id,
-      po_no: ch.jsons_po_no || ch.po_no || "",
-      ksb_po_no: ch.jsons_po_no ? (ch.po_no ?? "") : "",
-      po_date: ch.po_date ?? "",
-      product_code: ch.product_code ?? "",
-      draw_ref_no: ch.draw_ref_no ?? "",
-      material_description: desc.trim(),
-      quantity: qty,
-      rate_inr: Number(firstPiece?.po_line?.unit_rate_inr ?? p.rate_inr),
+      ...buildInvoiceFieldsFromChallan(ch, p.rate_inr),
     }));
   }
 
@@ -233,66 +283,95 @@ export function DispatchClient({
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Delivery Challans (26/NNN &amp; NB-26/NNN) &amp; Tax Invoices
-        </h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Generate Billable &amp; Non-Billable Delivery Challans and GST Tax Invoices matching Jai Engineering&apos;s printed formats.
-        </p>
-      </div>
+      {!lockedPo && (
+        <>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              Delivery Challans (26/NNN &amp; NB-26/NNN) &amp; Tax Invoices
+            </h1>
+            <p className="text-sm text-slate-600 mt-0.5">
+              Generate Billable &amp; Non-Billable Delivery Challans and GST Tax Invoices matching Jai Engineering&apos;s printed formats.
+            </p>
+          </div>
 
-      <ProcessTrackBar
-        track={track}
-        onTrackChange={setTrack}
-        activeStep={tab === "invoices" ? 6 : 5}
-        poOptions={poOptions}
-        selectedPoId={selectedPoId}
-        onPoChange={(poId) => {
-          setSelectedPoId(poId);
-          setSelectedPieceIds([]);
-        }}
-        selectedPoLineId={selectedPoLineId}
-        onPoLineChange={(lineId) => {
-          setSelectedPoLineId(lineId);
-          setSelectedPieceIds([]);
-        }}
-        challanFilter={challanFilter}
-        onChallanFilterChange={setChallanFilter}
-      />
+          <ProcessTrackBar
+            track={track}
+            onTrackChange={setTrack}
+            activeStep={tab === "invoices" ? 6 : 5}
+            poOptions={poOptions}
+            selectedPoId={selectedPoId}
+            onPoChange={(poId) => {
+              setSelectedPoId(poId);
+              setSelectedPieceIds([]);
+            }}
+            selectedPoLineId={selectedPoLineId}
+            onPoLineChange={(lineId) => {
+              setSelectedPoLineId(lineId);
+              setSelectedPieceIds([]);
+            }}
+            challanFilter={challanFilter}
+            onChallanFilterChange={setChallanFilter}
+          />
+        </>
+      )}
 
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            setTab("challans");
-            setErr(null);
-            setOkMsg(null);
-          }}
-          className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
-            tab === "challans"
-              ? "bg-slate-900 text-white border-slate-900"
-              : "bg-white text-slate-700 border-slate-300"
-          }`}
-        >
-          Delivery Challans ({challans.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setTab("invoices");
-            setErr(null);
-            setOkMsg(null);
-          }}
-          className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
-            tab === "invoices"
-              ? "bg-slate-900 text-white border-slate-900"
-              : "bg-white text-slate-700 border-slate-300"
-          }`}
-        >
-          Tax Invoices ({invoices.length})
-        </button>
-      </div>
+      {lockedPo && activePo && activePo.lines.length > 1 && (
+        <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+          <span className="font-semibold text-slate-700">
+            Component Filter (PO {lockedPo.ksb_po_no}):
+          </span>
+          <select
+            value={selectedPoLineId}
+            onChange={(e) => {
+              setSelectedPoLineId(e.target.value);
+              setSelectedPieceIds([]);
+            }}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All PO Components ({activePo.lines.length})</option>
+            {activePo.lines.map((l) => (
+              <option key={l.po_line_item_id} value={l.po_line_item_id}>
+                Item {l.line_item_no} · {l.component_name} ({l.size_label}) · {l.ksb_ordered_qty} Nos
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {!forcedTab && (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setTab("challans");
+              setErr(null);
+              setOkMsg(null);
+            }}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
+              tab === "challans"
+                ? "bg-slate-900 text-white border-slate-900"
+                : "bg-white text-slate-700 border-slate-300"
+            }`}
+          >
+            Delivery Challans ({filteredChallans.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab("invoices");
+              setErr(null);
+              setOkMsg(null);
+            }}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium border ${
+              tab === "invoices"
+                ? "bg-slate-900 text-white border-slate-900"
+                : "bg-white text-slate-700 border-slate-300"
+            }`}
+          >
+            Tax Invoices ({filteredInvoices.length})
+          </button>
+        </div>
+      )}
 
       {err && (
         <div className="rounded bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
@@ -685,7 +764,7 @@ export function DispatchClient({
 
           <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
             <h3 className="text-sm font-semibold text-slate-900">
-              Generated Tax Invoices ({invoices.length})
+              Generated Tax Invoices ({filteredInvoices.length})
             </h3>
             <div className="space-y-2">
               {filteredInvoices.map((inv) => (
@@ -710,7 +789,7 @@ export function DispatchClient({
                   </button>
                 </div>
               ))}
-              {invoices.length === 0 && (
+              {filteredInvoices.length === 0 && (
                 <div className="text-xs text-slate-500">No Tax Invoices generated yet.</div>
               )}
             </div>
