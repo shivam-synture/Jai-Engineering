@@ -323,11 +323,10 @@ export function PoWorkspaceClient({
               PO {po.ksb_po_no}
             </h1>
             <span
-              className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold border ${
-                po.flow_type === "DIRECT"
-                  ? "bg-blue-50 text-blue-800 border-blue-200"
-                  : "bg-amber-50 text-amber-800 border-amber-200"
-              }`}
+              className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold border ${po.flow_type === "DIRECT"
+                ? "bg-blue-50 text-blue-800 border-blue-200"
+                : "bg-amber-50 text-amber-800 border-amber-200"
+                }`}
             >
               {po.flow_type === "DIRECT" ? "KSB DIRECT" : "JSONS FOUNDRY"}
             </span>
