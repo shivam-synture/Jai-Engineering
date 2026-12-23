@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import Image from "next/image";
 import { connection } from "next/server";
 import { getViewerContext, listStaffProfiles } from "@/lib/dal/auth";
 import { LoginClient } from "./LoginClient";
@@ -13,11 +14,21 @@ async function LoginContent() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Staff Authentication</h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Auth &amp; Role-Based Access Control (Admin, Supervisor, QA/NDT, Stores, Operator, Accounts).
-        </p>
+      <div className="flex items-center gap-3">
+        <Image
+          src="/images/logo.png"
+          alt="Jai Engineering & Repairing Works Logo"
+          width={44}
+          height={44}
+          priority
+          className="h-11 w-11 rounded-full object-contain shrink-0"
+        />
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Staff Authentication</h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Jai Engineering &amp; Repairing Works — Role-Based Access Control (Admin, Supervisor, QA/NDT, Stores, Operator, Accounts).
+          </p>
+        </div>
       </div>
       <LoginClient
         configured={viewer.configured}

@@ -47,6 +47,9 @@ export interface WorkerRow {
   esic_applicable: boolean;
   advance_balance_inr: number;
   is_active: boolean;
+  deleted_at: string | null;
+  deleted_by: string | null;
+  deletion_reason: string | null;
   notes: string | null;
   bank?: WorkerBankRow | null;
 }
@@ -132,6 +135,7 @@ export async function getTodayBirthdayWorkers(): Promise<BirthdayWorker[]> {
     .from("workers")
     .select("id, worker_code, full_name, designation, assigned_machine, date_of_birth")
     .eq("is_active", true)
+    .is("deleted_at", null)
     .not("date_of_birth", "is", null);
 
   return ((data ?? []) as BirthdayWorker[]).filter(
@@ -155,9 +159,72 @@ export async function listActiveOperators(): Promise<OperatorOption[]> {
     .from("workers")
     .select("id, worker_code, full_name, assigned_machine")
     .eq("is_active", true)
+    .is("deleted_at", null)
     .order("full_name", { ascending: true });
 
   return (data ?? []) as OperatorOption[];
+}
+
+export type RawWorkerWithBank = WorkerRow & {
+  bank?: WorkerBankRow | WorkerBankRow[] | null;
+};
+
+export function normalizeWorkerRow(w: RawWorkerWithBank): WorkerRow {
+  const rawBank = Array.isArray(w.bank) ? (w.bank[0] ?? null) : (w.bank ?? null);
+  const { notes: cleanNotes, extra } = decodeWorkerNotesAndExtra(w.notes);
+  return {
+    ...w,
+    photo_url: w.photo_url ?? extra.photo_url ?? null,
+    permanent_address: w.permanent_address ?? extra.permanent_address ?? null,
+    emergency_contact_name:
+      w.emergency_contact_name ?? extra.emergency_contact_name ?? null,
+    shoes_size: w.shoes_size ?? extra.shoes_size ?? null,
+    shirt_size: w.shirt_size ?? extra.shirt_size ?? null,
+    pant_size: w.pant_size ?? extra.pant_size ?? null,
+    education: w.education ?? extra.education ?? null,
+    work_experience: w.work_experience ?? extra.work_experience ?? null,
+    esic_applicable: Boolean(w.esic_applicable ?? extra.esic_applicable ?? false),
+    advance_balance_inr: Number(w.advance_balance_inr ?? extra.advance_balance_inr ?? 0),
+    deleted_at: w.deleted_at ?? null,
+    deleted_by: w.deleted_by ?? null,
+    deletion_reason: w.deletion_reason ?? null,
+    notes: cleanNotes,
+    bank: rawBank
+      ? {
+          ...rawBank,
+          account_type: rawBank.account_type ?? extra.bank_account_type ?? "SAVING",
+        }
+      : null,
+  };
+}
+
+export function normalizeSalaryRecordRow(
+  s: WorkerSalaryRecordRow & { worker?: RawWorkerWithBank | null }
+): WorkerSalaryRecordRow {
+  const { notes: cleanNotes, extra } = decodeSalaryNotesAndExtra(s.notes);
+  const normWorker = s.worker ? normalizeWorkerRow(s.worker) : null;
+  const shiftHrs = Math.max(1, Number(normWorker?.standard_shift_hours || 8));
+  const fallbackPerDay =
+    normWorker?.salary_type === "HOURLY"
+      ? Number(normWorker.base_salary_inr || 0) * shiftHrs
+      : normWorker?.salary_type === "MONTHLY"
+        ? Number(normWorker.base_salary_inr || 0) / Math.max(1, s.total_days_in_month || 30)
+        : Number(normWorker?.base_salary_inr || 0);
+  const perDayRate = Number(s.per_day_rate_inr ?? extra.per_day_rate_inr ?? fallbackPerDay);
+  const ratePerHour = Number(
+    s.rate_per_hour_inr ?? extra.rate_per_hour_inr ?? perDayRate / shiftHrs
+  );
+  return {
+    ...s,
+    per_day_rate_inr: Number(perDayRate.toFixed(2)),
+    rate_per_hour_inr: Number(ratePerHour.toFixed(4)),
+    esic_inr: Number(s.esic_inr ?? extra.esic_inr ?? 0),
+    advance_balance_inr: Number(
+      s.advance_balance_inr ?? extra.advance_balance_inr ?? normWorker?.advance_balance_inr ?? 0
+    ),
+    notes: cleanNotes,
+    worker: normWorker,
+  };
 }
 
 export async function getHrmsDashboardData(monthStr?: string) {
@@ -175,6 +242,7 @@ export async function getHrmsDashboardData(monthStr?: string) {
       targetMonth,
       todayDate: istNow,
       workers: [] as WorkerRow[],
+      deletedWorkers: [] as WorkerRow[],
       commonLeaves: [] as CommonLeaveRow[],
       attendance: [] as WorkerAttendanceRow[],
       salaryRecords: [] as WorkerSalaryRecordRow[],
@@ -188,6 +256,7 @@ export async function getHrmsDashboardData(monthStr?: string) {
       targetMonth,
       todayDate: istNow,
       workers: [] as WorkerRow[],
+      deletedWorkers: [] as WorkerRow[],
       commonLeaves: [] as CommonLeaveRow[],
       attendance: [] as WorkerAttendanceRow[],
       salaryRecords: [] as WorkerSalaryRecordRow[],
@@ -219,74 +288,26 @@ export async function getHrmsDashboardData(monthStr?: string) {
         .order("created_at", { ascending: false }),
     ]);
 
-type RawWorkerWithBank = WorkerRow & {
-  bank?: WorkerBankRow | WorkerBankRow[] | null;
-};
-
-function normalizeWorkerRow(w: RawWorkerWithBank): WorkerRow {
-  const rawBank = Array.isArray(w.bank) ? (w.bank[0] ?? null) : (w.bank ?? null);
-  const { notes: cleanNotes, extra } = decodeWorkerNotesAndExtra(w.notes);
-  return {
-    ...w,
-    photo_url: w.photo_url ?? extra.photo_url ?? null,
-    permanent_address: w.permanent_address ?? extra.permanent_address ?? null,
-    emergency_contact_name:
-      w.emergency_contact_name ?? extra.emergency_contact_name ?? null,
-    shoes_size: w.shoes_size ?? extra.shoes_size ?? null,
-    shirt_size: w.shirt_size ?? extra.shirt_size ?? null,
-    pant_size: w.pant_size ?? extra.pant_size ?? null,
-    education: w.education ?? extra.education ?? null,
-    work_experience: w.work_experience ?? extra.work_experience ?? null,
-    esic_applicable: Boolean(w.esic_applicable ?? extra.esic_applicable ?? false),
-    advance_balance_inr: Number(w.advance_balance_inr ?? extra.advance_balance_inr ?? 0),
-    notes: cleanNotes,
-    bank: rawBank
-      ? {
-          ...rawBank,
-          account_type: rawBank.account_type ?? extra.bank_account_type ?? "SAVING",
-        }
-      : null,
-  };
-}
-
-  const normalizedWorkers = ((workers ?? []) as unknown as RawWorkerWithBank[]).map(
+  const allNormalizedWorkers = ((workers ?? []) as unknown as RawWorkerWithBank[]).map(
     normalizeWorkerRow
   );
+  const normalizedWorkers = allNormalizedWorkers.filter((w) => !w.deleted_at);
+  const deletedWorkers = allNormalizedWorkers
+    .filter((w) => Boolean(w.deleted_at))
+    .sort((a, b) => (b.deleted_at ?? "").localeCompare(a.deleted_at ?? ""));
 
-  const normalizedSalaries = ((salaries ?? []) as unknown as (WorkerSalaryRecordRow & {
-    worker?: RawWorkerWithBank | null;
-  })[]).map((s) => {
-    const { notes: cleanNotes, extra } = decodeSalaryNotesAndExtra(s.notes);
-    const normWorker = s.worker ? normalizeWorkerRow(s.worker) : null;
-    const shiftHrs = Math.max(1, Number(normWorker?.standard_shift_hours || 8));
-    const fallbackPerDay =
-      normWorker?.salary_type === "HOURLY"
-        ? Number(normWorker.base_salary_inr || 0) * shiftHrs
-        : normWorker?.salary_type === "MONTHLY"
-          ? Number(normWorker.base_salary_inr || 0) / Math.max(1, s.total_days_in_month || 30)
-          : Number(normWorker?.base_salary_inr || 0);
-    const perDayRate = Number(s.per_day_rate_inr ?? extra.per_day_rate_inr ?? fallbackPerDay);
-    const ratePerHour = Number(
-      s.rate_per_hour_inr ?? extra.rate_per_hour_inr ?? perDayRate / shiftHrs
-    );
-    return {
-      ...s,
-      per_day_rate_inr: Number(perDayRate.toFixed(2)),
-      rate_per_hour_inr: Number(ratePerHour.toFixed(4)),
-      esic_inr: Number(s.esic_inr ?? extra.esic_inr ?? 0),
-      advance_balance_inr: Number(
-        s.advance_balance_inr ?? extra.advance_balance_inr ?? normWorker?.advance_balance_inr ?? 0
-      ),
-      notes: cleanNotes,
-      worker: normWorker,
-    };
-  });
+  const normalizedSalaries = (
+    (salaries ?? []) as unknown as (WorkerSalaryRecordRow & {
+      worker?: RawWorkerWithBank | null;
+    })[]
+  ).map(normalizeSalaryRecordRow);
 
   return {
     source: "supabase" as const,
     targetMonth,
     todayDate: istNow,
     workers: normalizedWorkers,
+    deletedWorkers,
     commonLeaves: (leaves ?? []) as CommonLeaveRow[],
     attendance: (attendance ?? []) as WorkerAttendanceRow[],
     salaryRecords: normalizedSalaries,

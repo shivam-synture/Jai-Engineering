@@ -13,6 +13,13 @@ import {
 } from "@/lib/validation/hrms-schemas";
 import type { ActionResult } from "@/types/erp";
 import {
+  normalizeSalaryRecordRow,
+  type WorkerAttendanceRow,
+  type WorkerBankRow,
+  type WorkerRow,
+  type WorkerSalaryRecordRow,
+} from "@/lib/dal/hrms";
+import {
   decodeSalaryNotesAndExtra,
   decodeWorkerNotesAndExtra,
   encodeSalaryNotesWithExtra,
@@ -220,7 +227,39 @@ export async function updateWorkerAction(
   return { ok: true, data: { id: workerId } };
 }
 
-export async function deleteWorkerAction(workerId: string): Promise<ActionResult> {
+export async function deleteWorkerAction(
+  workerId: string,
+  reason?: string
+): Promise<ActionResult> {
+  if (!isSupabaseConfigured()) return { ok: false, error: "Supabase not configured." };
+  let actorId: string | null = null;
+  try {
+    const viewer = await requireAuthorizedStaff(["ADMIN"]);
+    actorId = viewer.userId;
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const { error } = await supabase
+    .from("workers")
+    .update({
+      deleted_at: new Date().toISOString(),
+      deleted_by: actorId,
+      deletion_reason: reason?.trim() || null,
+      is_active: false,
+    })
+    .eq("id", workerId);
+
+  if (error) return { ok: false, error: error.message };
+
+  revalidateHrms();
+  return { ok: true };
+}
+
+export async function restoreWorkerAction(workerId: string): Promise<ActionResult> {
   if (!isSupabaseConfigured()) return { ok: false, error: "Supabase not configured." };
   try {
     await requireAuthorizedStaff(["ADMIN"]);
@@ -231,11 +270,69 @@ export async function deleteWorkerAction(workerId: string): Promise<ActionResult
   const supabase = await createSupabaseServerClient();
   if (!supabase) return { ok: false, error: "Supabase client unavailable." };
 
-  const { error } = await supabase.from("workers").delete().eq("id", workerId);
+  const { error } = await supabase
+    .from("workers")
+    .update({
+      deleted_at: null,
+      deleted_by: null,
+      deletion_reason: null,
+      is_active: true,
+    })
+    .eq("id", workerId);
+
   if (error) return { ok: false, error: error.message };
 
   revalidateHrms();
   return { ok: true };
+}
+
+export async function getDeletedWorkerHistoryAction(workerId: string): Promise<
+  ActionResult<{
+    attendance: WorkerAttendanceRow[];
+    salaryRecords: WorkerSalaryRecordRow[];
+  }>
+> {
+  if (!isSupabaseConfigured()) return { ok: false, error: "Supabase not configured." };
+  try {
+    await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "ACCOUNTS"]);
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const [{ data: attendance, error: aErr }, { data: salaries, error: sErr }] =
+    await Promise.all([
+      supabase
+        .from("worker_attendance")
+        .select("*")
+        .eq("worker_id", workerId)
+        .order("attendance_date", { ascending: false }),
+      supabase
+        .from("worker_salary_records")
+        .select("*, worker:workers(*, bank:worker_bank_details(*))")
+        .eq("worker_id", workerId)
+        .order("salary_month", { ascending: false }),
+    ]);
+
+  if (aErr) return { ok: false, error: aErr.message };
+  if (sErr) return { ok: false, error: sErr.message };
+
+  type RawWorkerWithBank = WorkerRow & { bank?: WorkerBankRow | WorkerBankRow[] | null };
+  const normalizedSalaries = (
+    (salaries ?? []) as unknown as (WorkerSalaryRecordRow & {
+      worker?: RawWorkerWithBank | null;
+    })[]
+  ).map(normalizeSalaryRecordRow);
+
+  return {
+    ok: true,
+    data: {
+      attendance: (attendance ?? []) as WorkerAttendanceRow[],
+      salaryRecords: normalizedSalaries,
+    },
+  };
 }
 
 export async function createCommonLeaveAction(
@@ -278,11 +375,12 @@ export async function createCommonLeaveAction(
     return { ok: false, error: lErr?.message ?? "Failed to save Common Leave." };
   }
 
-  // Automatically assign COMMON_LEAVE to all active workers for this date
+  // Automatically assign COMMON_LEAVE to all active non-deleted workers for this date
   const { data: activeWorkers } = await supabase
     .from("workers")
     .select("id, standard_shift_hours")
-    .eq("is_active", true);
+    .eq("is_active", true)
+    .is("deleted_at", null);
 
   if (activeWorkers && activeWorkers.length > 0) {
     await supabase.from("worker_attendance").upsert(
@@ -482,7 +580,7 @@ export async function generateMonthlySalariesAction(
 
   const [{ data: workers }, { data: attendance }, { data: leaves }, { data: existing }] =
     await Promise.all([
-      supabase.from("workers").select("*").eq("is_active", true),
+      supabase.from("workers").select("*").eq("is_active", true).is("deleted_at", null),
       supabase
         .from("worker_attendance")
         .select("*")

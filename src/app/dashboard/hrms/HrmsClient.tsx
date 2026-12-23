@@ -27,6 +27,7 @@ import type { MasterLookupRow } from "@/lib/dal/masters";
 import { PrintFrame } from "@/components/PrintFrame";
 import { CompanyStamp } from "@/components/CompanyStamp";
 import { AttendanceCharts } from "@/components/AttendanceCharts";
+import { DeletedWorkersBackupPanel } from "@/components/DeletedWorkersBackupPanel";
 import { inrAmountToWords } from "@/lib/utils/number-to-words";
 import {
   calculateWorkerMonthSalary,
@@ -34,6 +35,7 @@ import {
 } from "@/lib/utils/salary-calc";
 import {
   AlertTriangle,
+  Archive,
   BarChart3,
   Cake,
   CalendarDays,
@@ -54,7 +56,14 @@ import {
   X,
 } from "lucide-react";
 
-type HrmsTab = "workers" | "attendance" | "worker-sheet" | "overtime" | "leaves" | "salary";
+type HrmsTab =
+  | "workers"
+  | "attendance"
+  | "worker-sheet"
+  | "overtime"
+  | "leaves"
+  | "salary"
+  | "deleted-backup";
 type AttStatus =
   | "PRESENT"
   | "HALF_DAY"
@@ -70,6 +79,7 @@ export function HrmsClient({
   targetMonth,
   todayDate,
   workers,
+  deletedWorkers = [],
   commonLeaves,
   attendance,
   salaryRecords,
@@ -80,6 +90,7 @@ export function HrmsClient({
   targetMonth: string;
   todayDate: string;
   workers: WorkerRow[];
+  deletedWorkers?: WorkerRow[];
   commonLeaves: CommonLeaveRow[];
   attendance: WorkerAttendanceRow[];
   salaryRecords: WorkerSalaryRecordRow[];
@@ -92,6 +103,7 @@ export function HrmsClient({
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
   const [printSlip, setPrintSlip] = useState<WorkerSalaryRecordRow | null>(null);
+  const [printSlipAttendance, setPrintSlipAttendance] = useState<WorkerAttendanceRow[] | null>(null);
   const [printAcSheet, setPrintAcSheet] = useState(false);
 
   const activeWorkers = useMemo(() => workers.filter((w) => w.is_active), [workers]);
@@ -107,6 +119,7 @@ export function HrmsClient({
   const [editingWorker, setEditingWorker] = useState<WorkerRow | null>(null);
   const [viewingWorker, setViewingWorker] = useState<WorkerRow | null>(null);
   const [deletingWorker, setDeletingWorker] = useState<WorkerRow | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
   const [photoUploading, setPhotoUploading] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [wForm, setWForm] = useState({
@@ -152,8 +165,13 @@ export function HrmsClient({
     setEditingWorker(null);
     setErr(null);
     setPhotoError(null);
+    const maxCodeNum = [...workers, ...deletedWorkers].reduce((max, item) => {
+      const m = item.worker_code.match(/(\d+)$/);
+      return m ? Math.max(max, parseInt(m[1], 10)) : max;
+    }, 0);
+    const nextCodeNum = Math.max(workers.length + deletedWorkers.length + 1, maxCodeNum + 1);
     setWForm({
-      worker_code: `JAI-W-${String(workers.length + 1).padStart(2, "0")}`,
+      worker_code: `JAI-W-${String(nextCodeNum).padStart(2, "0")}`,
       full_name: "",
       photo_url: "",
       phone: "",
@@ -347,16 +365,19 @@ export function HrmsClient({
   function handleDeleteWorker(w: WorkerRow) {
     setErr(null);
     setOkMsg(null);
+    setDeleteReason("");
     setDeletingWorker(w);
   }
 
   function confirmDeleteWorker() {
     if (!deletingWorker) return;
     const target = deletingWorker;
+    const reasonText = deleteReason.trim();
     setErr(null);
     startTransition(async () => {
-      const res = await deleteWorkerAction(target.id);
+      const res = await deleteWorkerAction(target.id, reasonText || undefined);
       setDeletingWorker(null);
+      setDeleteReason("");
       if (!res.ok) {
         setErr(res.error || "Failed to delete worker.");
         return;
@@ -366,7 +387,9 @@ export function HrmsClient({
         setEditingWorker(null);
         setWorkerModalOpen(false);
       }
-      setOkMsg(`Deleted worker ${target.full_name}.`);
+      setOkMsg(
+        `Archived ${target.full_name} (${target.worker_code}) to Deleted Backup. All profile, bank, attendance, and salary records are preserved.`
+      );
       router.refresh();
     });
   }
@@ -849,6 +872,7 @@ export function HrmsClient({
           { id: "overtime" as const, label: `Overtime & Tuesday Work (${otEntries.length})`, icon: Clock },
           { id: "leaves" as const, label: `Common Leaves (${commonLeaves.length})`, icon: CalendarDays },
           { id: "salary" as const, label: `A/C Payment & Slips (${salaryRecords.length})`, icon: Wallet },
+          { id: "deleted-backup" as const, label: `Deleted Backup (${deletedWorkers.length})`, icon: Archive },
         ].map((t) => {
           const Icon = t.icon;
           return (
@@ -2853,6 +2877,25 @@ export function HrmsClient({
         </div>
       )}
 
+      {tab === "deleted-backup" && (
+        <DeletedWorkersBackupPanel
+          deletedWorkers={deletedWorkers}
+          onViewProfile={(w) => setViewingWorker(w)}
+          onPrintHistoricalSlip={(rec, workerAttendance) => {
+            setPrintSlipAttendance(workerAttendance);
+            setPrintSlip(rec);
+          }}
+          onSuccessMessage={(msg) => {
+            setErr(null);
+            setOkMsg(msg);
+          }}
+          onErrorMessage={(msg) => {
+            setOkMsg(null);
+            setErr(msg);
+          }}
+        />
+      )}
+
       {/* WORKER COMPLETE PROFILE DETAILS MODAL */}
       {viewingWorker && (
         <div
@@ -2874,18 +2917,20 @@ export function HrmsClient({
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = viewingWorker;
-                    setViewingWorker(null);
-                    openEditWorker(target);
-                  }}
-                  className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                  Edit Worker
-                </button>
+                {!viewingWorker.deleted_at && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = viewingWorker;
+                      setViewingWorker(null);
+                      openEditWorker(target);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    Edit Worker
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setViewingWorker(null)}
@@ -2895,6 +2940,21 @@ export function HrmsClient({
                 </button>
               </div>
             </div>
+
+            {viewingWorker.deleted_at && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong>Archived Backup Record</strong> · Deleted on{" "}
+                  {new Date(viewingWorker.deleted_at).toLocaleString("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                  })}
+                  {viewingWorker.deletion_reason ? ` · Reason: ${viewingWorker.deletion_reason}` : ""}
+                </div>
+                <span className="rounded bg-rose-100 border border-rose-200 px-2 py-0.5 text-[10px] font-semibold text-rose-800">
+                  DELETED WORKER BACKUP
+                </span>
+              </div>
+            )}
 
             {/* Identity + Photo Banner */}
             <div className="flex flex-col sm:flex-row gap-4 items-start rounded-lg border border-slate-200 bg-slate-50/70 p-4">
@@ -2923,12 +2983,14 @@ export function HrmsClient({
                 </div>
                 <div className="flex items-start sm:justify-end">
                   <span
-                    className={`rounded px-2 py-0.5 text-[11px] font-semibold border ${viewingWorker.is_active
-                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                      : "bg-slate-200 text-slate-700 border-slate-300"
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold border ${viewingWorker.deleted_at
+                      ? "bg-rose-50 text-rose-700 border-rose-200"
+                      : viewingWorker.is_active
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-slate-200 text-slate-700 border-slate-300"
                       }`}
                   >
-                    {viewingWorker.is_active ? "ACTIVE" : "INACTIVE"}
+                    {viewingWorker.deleted_at ? "ARCHIVED BACKUP" : viewingWorker.is_active ? "ACTIVE" : "INACTIVE"}
                   </span>
                 </div>
                 <div>
@@ -3202,14 +3264,30 @@ export function HrmsClient({
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-sm font-bold text-slate-900">Delete Worker?</h3>
+                <h3 className="text-sm font-bold text-slate-900">Delete Worker to Backup Archive?</h3>
                 <p className="text-slate-600 leading-relaxed">
                   Are you sure you want to delete{" "}
                   <strong className="text-slate-900">{deletingWorker.full_name}</strong>{" "}
-                  (<span className="font-mono">{deletingWorker.worker_code}</span>)? This will
-                  permanently remove their worker profile, bank details, and related records.
+                  (<span className="font-mono">{deletingWorker.worker_code}</span>)? They will be
+                  removed from active attendance and payroll lists, while{" "}
+                  <strong className="text-slate-800">
+                    all profile, bank, attendance, and salary records will remain safely preserved in Deleted Backup
+                  </strong>{" "}
+                  for future reference.
                 </p>
               </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Exit / Deletion Reason (Optional)
+              </label>
+              <input
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder="e.g. Left job, Retired, Relocated..."
+                className="w-full rounded border border-slate-300 px-2.5 py-2 text-xs"
+              />
             </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
@@ -3228,7 +3306,7 @@ export function HrmsClient({
                 className="inline-flex items-center gap-1.5 rounded bg-rose-600 px-3.5 py-2 font-medium text-white hover:bg-rose-700 disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                {isPending ? "Deleting..." : "Confirm Delete"}
+                {isPending ? "Archiving..." : "Delete & Keep Backup"}
               </button>
             </div>
           </div>
@@ -3239,19 +3317,22 @@ export function HrmsClient({
       <PrintFrame
         open={Boolean(printSlip)}
         title={`Salary Slip — ${printSlip?.worker?.full_name ?? ""} (${printSlip?.salary_month ?? ""})`}
-        onClose={() => setPrintSlip(null)}
+        onClose={() => {
+          setPrintSlip(null);
+          setPrintSlipAttendance(null);
+        }}
       >
         {printSlip && (() => {
           const slipWorker: WorkerRow | null =
             printSlip.worker ??
-            workers.find((w) => w.id === printSlip.worker_id) ??
+            [...workers, ...deletedWorkers].find((w) => w.id === printSlip.worker_id) ??
             null;
           const slipCalc = slipWorker
             ? calculateWorkerMonthSalary({
               worker: slipWorker,
               salaryMonth: printSlip.salary_month,
               todayIst: todayDate,
-              attendance,
+              attendance: printSlipAttendance ?? attendance,
               commonLeaves,
             })
             : null;
