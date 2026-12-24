@@ -34,11 +34,13 @@ import {
   InwardRegisterFields,
   type InwardRegisterMeta,
 } from "@/components/InwardRegisterFields";
+import { CommonInwardRegisterModal } from "@/components/CommonInwardRegisterModal";
 import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
   ClipboardCheck,
+  FileSpreadsheet,
   FileText,
   Gauge,
   PackagePlus,
@@ -143,6 +145,7 @@ export function PoWorkspaceClient({
   const [isPending, startTransition] = useTransition();
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
+  const [registerModalOpen, setRegisterModalOpen] = useState(false);
 
   function switchStage(stage: 1 | 2 | 3 | 4 | 5 | 6) {
     setActiveStage(stage);
@@ -477,19 +480,28 @@ export function PoWorkspaceClient({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setNewLine((p) => ({
-              ...p,
-              line_item_no: String((lineItems.length + 1) * 10).padStart(5, "0"),
-            }));
-            setAddCompOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" /> Add Component to this PO
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRegisterModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+          >
+            <FileSpreadsheet className="h-4 w-4" /> Inward Register (Excel)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setNewLine((p) => ({
+                ...p,
+                line_item_no: String((lineItems.length + 1) * 10).padStart(5, "0"),
+              }));
+              setAddCompOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" /> Add Component to this PO
+          </button>
+        </div>
       </div>
 
       {err && (
@@ -1191,6 +1203,15 @@ export function PoWorkspaceClient({
         </div>
         );
       })()}
+      {registerModalOpen && (
+        <CommonInwardRegisterModal
+          open={registerModalOpen}
+          onClose={() => setRegisterModalOpen(false)}
+          poId={po.id}
+          poNo={po.ksb_po_no}
+          initialTrack={track}
+        />
+      )}
     </div>
   );
 }

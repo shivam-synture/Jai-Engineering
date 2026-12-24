@@ -23,6 +23,7 @@ import {
   InwardRegisterFields,
   type InwardRegisterMeta,
 } from "@/components/InwardRegisterFields";
+import { CommonInwardRegisterModal } from "@/components/CommonInwardRegisterModal";
 import {
   ArrowRight,
   CheckCircle2,
@@ -30,6 +31,7 @@ import {
   ChevronUp,
   ClipboardList,
   Edit3,
+  FileSpreadsheet,
   PackagePlus,
   Plus,
   Trash2,
@@ -109,6 +111,7 @@ export function OrdersClient({
   } | null>(null);
   const [confirmDeletePo, setConfirmDeletePo] = useState(false);
   const [inwardTarget, setInwardTarget] = useState<PoBalanceRow | null>(null);
+  const [registerModalOpen, setRegisterModalOpen] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [inwardErr, setInwardErr] = useState<string | null>(null);
 
@@ -488,13 +491,22 @@ export function OrdersClient({
             KSB PO Entry (Vendor 5789006), Dual-Balance Tracking &amp; Casting Serialization (Job Sr. No. &amp; Heat Code).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openNewPoModal}
-          className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" /> New Purchase Order
-        </button>
+        <div className="flex flex-wrap gap-2 justify-end">
+          <button
+            type="button"
+            onClick={() => setRegisterModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100"
+          >
+            <FileSpreadsheet className="h-4 w-4" /> Common Inward Register (Excel)
+          </button>
+          <button
+            type="button"
+            onClick={openNewPoModal}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" /> New Purchase Order
+          </button>
+        </div>
       </div>
 
       <ProcessTrackBar track={track} onTrackChange={setTrack} activeStep={1} />
@@ -1282,7 +1294,7 @@ export function OrdersClient({
                     {Math.max(
                       0,
                       Number(inwardTarget.ksb_ordered_qty ?? 0) -
-                        Number(inwardTarget.qty_received_total ?? 0)
+                      Number(inwardTarget.qty_received_total ?? 0)
                     )}
                   </strong>
                 </div>
@@ -1345,7 +1357,7 @@ export function OrdersClient({
                   {Math.max(
                     1,
                     Number(inwardTarget.ksb_ordered_qty ?? 0) -
-                      Number(inwardTarget.qty_received_total ?? 0)
+                    Number(inwardTarget.qty_received_total ?? 0)
                   )}
                   )
                 </label>
@@ -1355,14 +1367,14 @@ export function OrdersClient({
                   max={Math.max(
                     1,
                     Number(inwardTarget.ksb_ordered_qty ?? 0) -
-                      Number(inwardTarget.qty_received_total ?? 0)
+                    Number(inwardTarget.qty_received_total ?? 0)
                   )}
                   value={inwardForm.qty}
                   onChange={(e) => {
                     const maxPending = Math.max(
                       1,
                       Number(inwardTarget.ksb_ordered_qty ?? 0) -
-                        Number(inwardTarget.qty_received_total ?? 0)
+                      Number(inwardTarget.qty_received_total ?? 0)
                     );
                     const q = Math.max(1, Math.min(maxPending, Number(e.target.value) || 1));
                     const existingCount = pieces.filter(
@@ -1616,6 +1628,13 @@ export function OrdersClient({
             </div>
           </form>
         </div>
+      )}
+      {registerModalOpen && (
+        <CommonInwardRegisterModal
+          open={registerModalOpen}
+          onClose={() => setRegisterModalOpen(false)}
+          initialTrack={track}
+        />
       )}
     </div>
   );
