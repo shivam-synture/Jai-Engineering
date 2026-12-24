@@ -23,6 +23,7 @@ import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { CompanyStamp } from "@/components/CompanyStamp";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
+import { DismissibleBanner } from "@/components/DismissibleBanner";
 import { getDefaultObservationValue, nextDocNo } from "@/lib/utils/inspection-defaults";
 import { Edit3, FileCheck2, Gauge, Printer, ShieldCheck } from "lucide-react";
 
@@ -664,16 +665,16 @@ export function QualityClient({
         </div>
       )}
 
-      {err && (
-        <div className="rounded bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
-          {err}
-        </div>
-      )}
-      {okMsg && (
-        <div className="rounded bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-800">
-          {okMsg}
-        </div>
-      )}
+      <DismissibleBanner
+        variant="error"
+        message={err}
+        onClose={() => setErr(null)}
+      />
+      <DismissibleBanner
+        variant="success"
+        message={okMsg}
+        onClose={() => setOkMsg(null)}
+      />
 
       {tab === "pdi" && (
         <div className="space-y-5">

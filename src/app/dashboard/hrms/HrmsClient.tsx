@@ -28,6 +28,7 @@ import { PrintFrame } from "@/components/PrintFrame";
 import { CompanyStamp } from "@/components/CompanyStamp";
 import { AttendanceCharts } from "@/components/AttendanceCharts";
 import { DeletedWorkersBackupPanel } from "@/components/DeletedWorkersBackupPanel";
+import { DismissibleBanner } from "@/components/DismissibleBanner";
 import { inrAmountToWords } from "@/lib/utils/number-to-words";
 import {
   calculateWorkerMonthSalary,
@@ -852,16 +853,16 @@ export function HrmsClient({
           Connect Supabase to manage live HRMS data.
         </div>
       )}
-      {err && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-          {err}
-        </div>
-      )}
-      {okMsg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
-          {okMsg}
-        </div>
-      )}
+      <DismissibleBanner
+        variant="error"
+        message={err}
+        onClose={() => setErr(null)}
+      />
+      <DismissibleBanner
+        variant="success"
+        message={okMsg}
+        onClose={() => setOkMsg(null)}
+      />
 
       {/* Navigation Tabs */}
       <div className="flex flex-wrap gap-2">

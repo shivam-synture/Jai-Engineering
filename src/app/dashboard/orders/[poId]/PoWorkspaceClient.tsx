@@ -35,6 +35,7 @@ import {
   type InwardRegisterMeta,
 } from "@/components/InwardRegisterFields";
 import { CommonInwardRegisterModal } from "@/components/CommonInwardRegisterModal";
+import { DismissibleBanner } from "@/components/DismissibleBanner";
 import {
   ArrowLeft,
   ArrowRight,
@@ -504,16 +505,16 @@ export function PoWorkspaceClient({
         </div>
       </div>
 
-      {err && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-          {err}
-        </div>
-      )}
-      {okMsg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
-          {okMsg}
-        </div>
-      )}
+      <DismissibleBanner
+        variant="error"
+        message={err}
+        onClose={() => setErr(null)}
+      />
+      <DismissibleBanner
+        variant="success"
+        message={okMsg}
+        onClose={() => setOkMsg(null)}
+      />
 
       {/* PO Summary KPIs */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

@@ -8,6 +8,7 @@ import {
   updateMasterLookupAction,
 } from "@/lib/actions/masters";
 import type { MasterLookupRow } from "@/lib/dal/masters";
+import { DismissibleBanner } from "@/components/DismissibleBanner";
 import { Edit3, ListChecks, Plus, Trash2, X } from "lucide-react";
 
 const PRESET_CATEGORIES = [
@@ -174,16 +175,16 @@ export function MastersClient({
           Connect Supabase to manage live Master Lookups.
         </div>
       )}
-      {err && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-          {err}
-        </div>
-      )}
-      {okMsg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
-          {okMsg}
-        </div>
-      )}
+      <DismissibleBanner
+        variant="error"
+        message={err}
+        onClose={() => setErr(null)}
+      />
+      <DismissibleBanner
+        variant="success"
+        message={okMsg}
+        onClose={() => setOkMsg(null)}
+      />
 
       {/* Category Filter Tabs */}
       <div className="flex flex-wrap gap-2">

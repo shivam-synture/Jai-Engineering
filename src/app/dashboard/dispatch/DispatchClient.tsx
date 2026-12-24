@@ -17,6 +17,7 @@ import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { CompanyStamp } from "@/components/CompanyStamp";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
+import { DismissibleBanner } from "@/components/DismissibleBanner";
 import { nextDocNo } from "@/lib/utils/inspection-defaults";
 import { FileText, Printer, Receipt, Truck } from "lucide-react";
 
@@ -373,16 +374,16 @@ export function DispatchClient({
         </div>
       )}
 
-      {err && (
-        <div className="rounded bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
-          {err}
-        </div>
-      )}
-      {okMsg && (
-        <div className="rounded bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-800">
-          {okMsg}
-        </div>
-      )}
+      <DismissibleBanner
+        variant="error"
+        message={err}
+        onClose={() => setErr(null)}
+      />
+      <DismissibleBanner
+        variant="success"
+        message={okMsg}
+        onClose={() => setOkMsg(null)}
+      />
 
       {tab === "challans" ? (
         <div className="space-y-5">
