@@ -4,7 +4,6 @@ import { useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { deleteComponentAction } from "@/lib/actions/components";
 import { ComponentFormModal } from "./ComponentFormModal";
-import { BulkComponentModal } from "./BulkComponentModal";
 import type {
   ComponentCategory,
   ComponentRecord,
@@ -62,7 +61,6 @@ export function ComponentsClient({
     mode: "create",
     target: null,
   });
-  const [bulkOpen, setBulkOpen] = useState(false);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const currentCat = searchParams.get("category") ?? "";
@@ -113,14 +111,6 @@ export function ComponentsClient({
         </div>
 
         <div className="flex justify-end flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setBulkOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-white border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Layers className="h-4 w-4 text-indigo-600" />
-            Batch Add Multiple
-          </button>
           <button
             type="button"
             onClick={() => setModalState({ open: true, mode: "create", target: null })}
@@ -271,14 +261,6 @@ export function ComponentsClient({
           flangeStandards={flangeStandards}
           source={source}
           onClose={() => setModalState({ open: false, mode: "create", target: null })}
-        />
-      )}
-
-      {bulkOpen && (
-        <BulkComponentModal
-          categories={categories}
-          source={source}
-          onClose={() => setBulkOpen(false)}
         />
       )}
     </div>
