@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { deleteComponentAction } from "@/lib/actions/components";
 import { ComponentFormModal } from "./ComponentFormModal";
@@ -17,10 +17,11 @@ import {
   ChevronUp,
   Copy,
   Edit3,
-  Layers,
+  Loader2,
   Plus,
   Search,
   Trash2,
+  X,
 } from "lucide-react";
 
 export function ComponentsClient({
@@ -63,11 +64,12 @@ export function ComponentsClient({
   });
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const currentQuery = (searchParams.get("q") ?? "").trim();
   const currentCat = searchParams.get("category") ?? "";
   const currentSeries = searchParams.get("series") ?? "ALL";
   const currentHydro = searchParams.get("hydro") === "1";
 
-  function updateUrlParams(updates: Record<string, string | null>) {
+  function updateUrlParams(updates: Record<string, string | null>, replace = false) {
     const next = new URLSearchParams(searchParams.toString());
     Object.entries(updates).forEach(([k, v]) => {
       if (v === null || v === "" || v === "ALL") {
@@ -77,12 +79,37 @@ export function ComponentsClient({
       }
     });
     if (!("page" in updates)) next.delete("page");
-    router.push(`/dashboard/components?${next.toString()}`);
+    const qs = next.toString();
+    const targetUrl = qs ? `/dashboard/components?${qs}` : "/dashboard/components";
+    startTransition(() => {
+      if (replace) {
+        router.replace(targetUrl, { scroll: false });
+      } else {
+        router.push(targetUrl);
+      }
+    });
   }
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === currentQuery) return;
+    const timer = window.setTimeout(() => {
+      const next = new URLSearchParams(searchParams.toString());
+      if (!trimmed) next.delete("q");
+      else next.set("q", trimmed);
+      next.delete("page");
+      const qs = next.toString();
+      const targetUrl = qs ? `/dashboard/components?${qs}` : "/dashboard/components";
+      startTransition(() => {
+        router.replace(targetUrl, { scroll: false });
+      });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [searchInput, currentQuery, searchParams, router]);
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
-    updateUrlParams({ q: searchInput.trim() || null });
+    updateUrlParams({ q: searchInput.trim() || null }, true);
   }
 
   function handleDelete(c: ComponentRecord) {
@@ -131,15 +158,28 @@ export function ComponentsClient({
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search name, drawing no (e.g. P31487, IW28506), size, PDI format (JAI/IR/021)…"
-              className="w-full rounded-md border border-slate-300 pl-9 pr-20 py-1.5 text-sm focus:border-blue-500 focus:outline-none"
+              placeholder="Search name, drawing no (e.g. P31487, IW28506), size, IN code, material, PDI format…"
+              className="w-full rounded-md border border-slate-300 pl-9 pr-14 py-1.5 text-sm focus:border-blue-500 focus:outline-none"
             />
-            <button
-              type="submit"
-              className="absolute right-1.5 top-1 rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800"
-            >
-              Search
-            </button>
+            <div className="absolute right-2 top-1.5 flex items-center gap-1">
+              {isPending && (
+                <Loader2 className="h-4 w-4 animate-spin text-blue-600" aria-label="Filtering components" />
+              )}
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput("");
+                    updateUrlParams({ q: null }, true);
+                  }}
+                  title="Clear search"
+                  aria-label="Clear search"
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
           </form>
 
           <select

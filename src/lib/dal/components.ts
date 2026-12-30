@@ -140,10 +140,27 @@ export async function listComponents(filters?: {
     req = req.eq("requires_hydro", true);
   }
   if (filters?.query) {
-    const q = filters.query.trim();
-    req = req.or(
-      `name.ilike.%${q}%,catalog_code.ilike.%${q}%,base_drawing_no.ilike.%${q}%,size_label.ilike.%${q}%,pdi_format_code.ilike.%${q}%`
-    );
+    const q = filters.query.replace(/[(),]/g, " ").trim();
+    if (q) {
+      const { data: varMatches } = await supabase
+        .from("component_variants")
+        .select("component_id")
+        .or(`in_code.ilike.%${q}%,raw_code.ilike.%${q}%,material_grade.ilike.%${q}%`)
+        .limit(100);
+      const matchedCompIds = Array.from(
+        new Set(
+          (varMatches ?? [])
+            .map((v) => v.component_id as string)
+            .filter(Boolean)
+        )
+      );
+      const textOr = `name.ilike.%${q}%,catalog_code.ilike.%${q}%,base_drawing_no.ilike.%${q}%,size_label.ilike.%${q}%,pdi_format_code.ilike.%${q}%`;
+      req = req.or(
+        matchedCompIds.length > 0
+          ? `${textOr},id.in.(${matchedCompIds.join(",")})`
+          : textOr
+      );
+    }
   }
 
   const { data, count, error } = await req;
