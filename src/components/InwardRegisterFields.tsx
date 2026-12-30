@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import type { ComponentParamRow } from "@/lib/dal/operations";
+import { detectComponentFamily } from "@/lib/utils/inward-register-export";
 
 export interface InwardRegisterMeta {
   company: string;
@@ -83,15 +84,23 @@ export function buildInitialRegisterMeta(src: {
     const cleaned = p.param_name.replace(re, "").replace(/^[\s.:-]+/, "").trim();
     return cleaned || p.param_name;
   };
+  const { isVolute, isStage, isHg } = detectComponentFamily(src.description);
   const wrFromParam = findParamSpec(/wear\s*ring(\s*id|\s*bore|\s*size)?/i);
-  const throttleFromParam = findParamSpec(/thrott?le(\s*bush|\s*fitment|\s*bore)?/i);
-  const hgHolesFromParam = findParamSpec(/no\.?\s*of\s*holes?/i);
-  const hgBoreFromParam = findParamSpec(/bore\s*dia\.?/i);
-  const taperFromParam = findParamSpec(/taper(\s*size)?/i);
-  const drillDistFromParam = findParamSpec(/drill\s*dist(?:ance)?/i);
+  const throttleFromParam = isVolute
+    ? findParamSpec(/thrott?le(\s*bush|\s*fitment|\s*bore)?/i)
+    : "";
+  const hgHolesFromParam = isHg ? findParamSpec(/no\.?\s*of\s*holes?/i) : "";
+  const hgBoreFromParam = isHg ? findParamSpec(/bore\s*dia\.?/i) : "";
+  const taperFromParam = isStage ? findParamSpec(/taper(\s*size)?/i) : "";
+  const drillDistFromParam = isStage ? findParamSpec(/drill\s*dist(?:ance)?/i) : "";
   const despatchMonth =
     src.despatchMonth ||
     (src.deliveryDate ? src.deliveryDate.slice(0, 7) : "");
+
+  const hasWr = Boolean(src.requiresWr || src.wrSize || wrFromParam || src.wrInCode);
+  const hasThrottle = Boolean(
+    isVolute && (src.requiresThrottle || src.throttleSpec || throttleFromParam || src.throttleInCode)
+  );
 
   return {
     company: src.company ?? "",
@@ -107,61 +116,69 @@ export function buildInitialRegisterMeta(src: {
     flange_details: src.flangeDetails ?? "",
     drawing_no: drg,
     sub_machining_drg: src.subMachiningDrg ?? "",
-    connection_drilling: (src.connectionDrilling ?? []).join(", "),
+    connection_drilling: isVolute ? (src.connectionDrilling ?? []).join(", ") : "",
     in_code: src.inCode ?? "",
     material: src.material ?? "",
-    taper_size: src.taperSize || taperFromParam,
-    no_of_holes: src.noOfHoles != null ? String(src.noOfHoles) : "",
-    drill_dist: src.drillDist != null ? String(src.drillDist) : drillDistFromParam,
+    taper_size: isStage ? src.taperSize || taperFromParam : "",
+    no_of_holes: isStage && src.noOfHoles != null ? String(src.noOfHoles) : "",
+    drill_dist:
+      isStage ? (src.drillDist != null ? String(src.drillDist) : drillDistFromParam) : "",
     quality_class: src.qualityClass ?? "",
     rate: src.rate != null ? String(src.rate) : "",
-    priority: src.priority ?? "NORMAL",
-    wear_ring_size: src.wrSize || wrFromParam,
-    wr_availability: src.requiresWr || wrFromParam ? "AVL" : "NA",
-    wr_in_code: src.wrInCode ?? "",
-    hg_no_of_holes: src.hgNoOfHoles != null ? String(src.hgNoOfHoles) : hgHolesFromParam,
-    hg_bore_dia: src.hgBoreDia || hgBoreFromParam,
-    throttle_fitment: src.throttleSpec || throttleFromParam,
-    throttle_availability: src.requiresThrottle || throttleFromParam ? "AVL" : "NA",
-    throttle_in_code: src.throttleInCode ?? "",
+    priority: "",
+    wear_ring_size: hasWr ? src.wrSize || wrFromParam : "",
+    wr_availability: hasWr ? "AVL" : "",
+    wr_in_code: hasWr ? src.wrInCode ?? "" : "",
+    hg_no_of_holes:
+      isHg ? (src.hgNoOfHoles != null ? String(src.hgNoOfHoles) : hgHolesFromParam) : "",
+    hg_bore_dia: isHg ? src.hgBoreDia || hgBoreFromParam : "",
+    throttle_fitment: hasThrottle ? src.throttleSpec || throttleFromParam : "",
+    throttle_availability: hasThrottle ? "AVL" : "",
+    throttle_in_code: hasThrottle ? src.throttleInCode ?? "" : "",
     status: "INWARD",
     remark: src.remark ?? "",
   };
 }
 
-const FIELDS: { key: keyof InwardRegisterMeta; label: string; placeholder?: string }[] = [
-  { key: "company", label: "Company" },
-  { key: "plant", label: "Plant" },
-  { key: "raw_code", label: "Raw Code" },
-  { key: "rt_no", label: "RT No.", placeholder: "NA / Foundry RT" },
-  { key: "po_no", label: "PO No." },
-  { key: "po_date", label: "PO Date" },
-  { key: "description", label: "Description" },
-  { key: "size", label: "Size" },
-  { key: "ksb_despatch_month", label: "KSB Despatch Month" },
-  { key: "dn_size", label: "DN Size", placeholder: "e.g. 100" },
-  { key: "flange_details", label: "Flange Details" },
-  { key: "drawing_no", label: "Drawing No." },
-  { key: "sub_machining_drg", label: "Sub Machining / Addl. Exe. Drg" },
-  { key: "connection_drilling", label: "Connection Drilling (Volute)" },
-  { key: "in_code", label: "IN Code" },
-  { key: "material", label: "Material" },
-  { key: "taper_size", label: "Taper Size (STGC)" },
-  { key: "no_of_holes", label: "No. of Holes (STGC)" },
-  { key: "drill_dist", label: "Drill Dist (STGC)" },
-  { key: "quality_class", label: "Class" },
-  { key: "rate", label: "Rate (INR)" },
-  { key: "priority", label: "Priority" },
-  { key: "wear_ring_size", label: "Wear Ring Size" },
-  { key: "wr_availability", label: "WR Availability", placeholder: "AVL / NA" },
-  { key: "wr_in_code", label: "WR IN Code" },
-  { key: "hg_no_of_holes", label: "No. of Holes for HG" },
-  { key: "hg_bore_dia", label: "Bore Dia for HG" },
-  { key: "throttle_fitment", label: "Throttle Fitment (Volute)" },
-  { key: "throttle_availability", label: "Throttle Availability", placeholder: "AVL / NA" },
-  { key: "throttle_in_code", label: "Throttle IN Code" },
-  { key: "status", label: "Status", placeholder: "INWARD / DISP" },
-  { key: "remark", label: "Remark" },
+type FieldGroup = "CORE" | "VOLUTE" | "STAGE" | "HG" | "WR" | "THROTTLE";
+
+const FIELDS: {
+  key: keyof InwardRegisterMeta;
+  label: string;
+  group: FieldGroup;
+  placeholder?: string;
+}[] = [
+  { key: "company", label: "Company", group: "CORE" },
+  { key: "plant", label: "Plant", group: "CORE" },
+  { key: "raw_code", label: "Raw Code", group: "CORE" },
+  { key: "rt_no", label: "RT No.", group: "CORE", placeholder: "Foundry RT Ref" },
+  { key: "po_no", label: "PO No.", group: "CORE" },
+  { key: "po_date", label: "PO Date", group: "CORE" },
+  { key: "description", label: "Description", group: "CORE" },
+  { key: "size", label: "Size", group: "CORE" },
+  { key: "ksb_despatch_month", label: "KSB Despatch Month", group: "CORE" },
+  { key: "dn_size", label: "DN Size", group: "CORE", placeholder: "e.g. 100" },
+  { key: "flange_details", label: "Flange Details", group: "CORE" },
+  { key: "drawing_no", label: "Drawing No.", group: "CORE" },
+  { key: "sub_machining_drg", label: "Sub Machining / Addl. Exe. Drg", group: "CORE" },
+  { key: "in_code", label: "IN Code", group: "CORE" },
+  { key: "material", label: "Material", group: "CORE" },
+  { key: "quality_class", label: "Class", group: "CORE" },
+  { key: "rate", label: "Rate (INR)", group: "CORE" },
+  { key: "connection_drilling", label: "Connection Drilling (Volute)", group: "VOLUTE" },
+  { key: "taper_size", label: "Taper Size (STGC)", group: "STAGE" },
+  { key: "no_of_holes", label: "No. of Holes (STGC)", group: "STAGE" },
+  { key: "drill_dist", label: "Drill Dist (STGC)", group: "STAGE" },
+  { key: "wear_ring_size", label: "Wear Ring Size", group: "WR" },
+  { key: "wr_availability", label: "WR Availability", group: "WR", placeholder: "AVL" },
+  { key: "wr_in_code", label: "WR IN Code", group: "WR" },
+  { key: "hg_no_of_holes", label: "No. of Holes for HG", group: "HG" },
+  { key: "hg_bore_dia", label: "Bore Dia for HG", group: "HG" },
+  { key: "throttle_fitment", label: "Throttle Fitment (Volute)", group: "THROTTLE" },
+  { key: "throttle_availability", label: "Throttle Availability", group: "THROTTLE", placeholder: "AVL" },
+  { key: "throttle_in_code", label: "Throttle IN Code", group: "THROTTLE" },
+  { key: "status", label: "Status", group: "CORE", placeholder: "INWARD / DISP" },
+  { key: "remark", label: "Remark", group: "CORE" },
 ];
 
 export function InwardRegisterFields({
@@ -172,27 +189,59 @@ export function InwardRegisterFields({
   onChange: (next: InwardRegisterMeta) => void;
 }) {
   const [expanded, setExpanded] = useState(true);
+  const [showAllGroups, setShowAllGroups] = useState(false);
+
+  const { isVolute, isStage, isHg } = detectComponentFamily(value.description);
+  const hasWrValues = Boolean(value.wear_ring_size || value.wr_availability || value.wr_in_code);
+  const hasThrottleValues = Boolean(
+    value.throttle_fitment || value.throttle_availability || value.throttle_in_code
+  );
+
+  const visibleFields = showAllGroups
+    ? FIELDS
+    : FIELDS.filter((f) => {
+        if (f.group === "CORE") return true;
+        if (f.group === "VOLUTE") return isVolute || Boolean(value.connection_drilling);
+        if (f.group === "THROTTLE") return isVolute || hasThrottleValues;
+        if (f.group === "STAGE")
+          return isStage || Boolean(value.taper_size || value.no_of_holes || value.drill_dist);
+        if (f.group === "HG")
+          return isHg || Boolean(value.hg_no_of_holes || value.hg_bore_dia);
+        if (f.group === "WR") return isVolute || hasWrValues;
+        return true;
+      });
 
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 text-xs">
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center justify-between text-left font-semibold text-slate-800"
-      >
-        <span>
-          Common Inward Register Fields (Auto-filled from PO &amp; Component Master)
-        </span>
-        {expanded ? (
-          <ChevronUp className="h-4 w-4 text-slate-500" />
-        ) : (
-          <ChevronDown className="h-4 w-4 text-slate-500" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="flex-1 flex items-center justify-between text-left font-semibold text-slate-800"
+        >
+          <span>
+            Common Inward Register Fields (Related fields auto-filled from PO &amp; Catalog)
+          </span>
+          {expanded ? (
+            <ChevronUp className="h-4 w-4 text-slate-500" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-slate-500" />
+          )}
+        </button>
+        {expanded && (
+          <button
+            type="button"
+            onClick={() => setShowAllGroups((v) => !v)}
+            className="text-[11px] font-medium text-blue-700 hover:underline shrink-0"
+          >
+            {showAllGroups ? "Show related only" : "Show all groups"}
+          </button>
         )}
-      </button>
+      </div>
 
       {expanded && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
-          {FIELDS.map((f) => (
+          {visibleFields.map((f) => (
             <div key={f.key}>
               <label className="block text-[10px] font-medium text-slate-600 mb-0.5 truncate">
                 {f.label}

@@ -21,6 +21,28 @@ function formatComponentDbError(err: { code?: string; message: string }): string
   return err.message;
 }
 
+function buildInspectionParamRows(
+  componentId: string,
+  params: ComponentInput["inspection_params"]
+) {
+  const regular = params.filter((p) => !/visual/i.test(p.param_name || ""));
+  const visual = params.filter((p) => /visual/i.test(p.param_name || ""));
+  return [...regular, ...visual].map((p, i) => ({
+    component_id: componentId,
+    seq_no: i + 1,
+    param_name: p.param_name,
+    feature_group: p.feature_group,
+    nominal_value: p.nominal_value ?? null,
+    tol_plus: p.tol_plus ?? null,
+    tol_minus: p.tol_minus ?? null,
+    fit_class: p.fit_class || null,
+    spec_text: p.spec_text || null,
+    instrument_code: p.instrument_code || "VC",
+    applies_to_first_piece: p.applies_to_first_piece,
+    applies_to_pdi: p.applies_to_pdi,
+  }));
+}
+
 async function insertSingleComponentTx(
   supabase: NonNullable<Awaited<ReturnType<typeof createSupabaseServerClient>>>,
   input: ComponentInput,
@@ -65,22 +87,9 @@ async function insertSingleComponentTx(
   }
 
   if (inspection_params.length > 0) {
-    const { error: pErr } = await supabase.from("component_inspection_params").insert(
-      inspection_params.map((p, i) => ({
-        component_id: comp.id,
-        seq_no: p.seq_no || i + 1,
-        param_name: p.param_name,
-        feature_group: p.feature_group,
-        nominal_value: p.nominal_value ?? null,
-        tol_plus: p.tol_plus ?? null,
-        tol_minus: p.tol_minus ?? null,
-        fit_class: p.fit_class || null,
-        spec_text: p.spec_text || null,
-        instrument_code: p.instrument_code || "VC",
-        applies_to_first_piece: p.applies_to_first_piece,
-        applies_to_pdi: p.applies_to_pdi,
-      }))
-    );
+    const { error: pErr } = await supabase
+      .from("component_inspection_params")
+      .insert(buildInspectionParamRows(comp.id, inspection_params));
     if (pErr) {
       await supabase.from("components").delete().eq("id", comp.id);
       throw new Error(pErr.message);
@@ -293,22 +302,9 @@ export async function updateComponentAction(
   // Replace inspection parameters safely
   await supabase.from("component_inspection_params").delete().eq("component_id", id);
   if (inspection_params.length > 0) {
-    const { error: pErr } = await supabase.from("component_inspection_params").insert(
-      inspection_params.map((p, i) => ({
-        component_id: id,
-        seq_no: p.seq_no || i + 1,
-        param_name: p.param_name,
-        feature_group: p.feature_group,
-        nominal_value: p.nominal_value ?? null,
-        tol_plus: p.tol_plus ?? null,
-        tol_minus: p.tol_minus ?? null,
-        fit_class: p.fit_class || null,
-        spec_text: p.spec_text || null,
-        instrument_code: p.instrument_code || "VC",
-        applies_to_first_piece: p.applies_to_first_piece,
-        applies_to_pdi: p.applies_to_pdi,
-      }))
-    );
+    const { error: pErr } = await supabase
+      .from("component_inspection_params")
+      .insert(buildInspectionParamRows(id, inspection_params));
     if (pErr) return { ok: false, error: pErr.message };
   }
 

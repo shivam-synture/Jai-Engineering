@@ -69,6 +69,16 @@ const INSTRUMENTS = [
 ];
 const CONN_OPTIONS = ["A", "A+B", "A+D", "A+E", "A+B+D", "A+B+E", "A+B+C+D", "IV"];
 
+function isVisualParam(p: Pick<ParamDraft, "param_name">) {
+  return /visual/i.test(p.param_name || "");
+}
+
+function orderParamsWithVisualLast(list: ParamDraft[]): ParamDraft[] {
+  const regular = list.filter((p) => !isVisualParam(p));
+  const visual = list.filter((p) => isVisualParam(p));
+  return [...regular, ...visual].map((p, idx) => ({ ...p, seq_no: idx + 1 }));
+}
+
 export function ComponentFormModal({
   mode,
   initialComponent,
@@ -167,22 +177,41 @@ export function ComponentFormModal({
       ]
   );
 
-  const [params, setParams] = useState<ParamDraft[]>(
+  const [params, setParams] = useState<ParamDraft[]>(() =>
     initialComponent?.inspection_params?.length
-      ? initialComponent.inspection_params.map((p, idx) => ({
-        seq_no: p.seq_no || idx + 1,
-        param_name: p.param_name,
-        feature_group: p.feature_group,
-        nominal_value: p.spec_text || (p.nominal_value != null ? String(p.nominal_value) : ""),
-        tol_plus: p.tol_plus != null ? String(p.tol_plus) : "",
-        tol_minus: p.tol_minus != null ? String(p.tol_minus) : "",
-        fit_class: p.fit_class ?? "",
-        spec_text: p.spec_text ?? "",
-        instrument_code: p.instrument_code || "VC",
-        applies_to_first_piece: p.applies_to_first_piece,
-        applies_to_pdi: p.applies_to_pdi,
-      }))
-      : []
+      ? orderParamsWithVisualLast(
+          initialComponent.inspection_params
+            .slice()
+            .sort((a, b) => (a.seq_no ?? 0) - (b.seq_no ?? 0))
+            .map((p, idx) => ({
+              seq_no: p.seq_no || idx + 1,
+              param_name: p.param_name,
+              feature_group: p.feature_group,
+              nominal_value: p.spec_text || (p.nominal_value != null ? String(p.nominal_value) : ""),
+              tol_plus: p.tol_plus != null ? String(p.tol_plus) : "",
+              tol_minus: p.tol_minus != null ? String(p.tol_minus) : "",
+              fit_class: p.fit_class ?? "",
+              spec_text: p.spec_text ?? "",
+              instrument_code: p.instrument_code || "VC",
+              applies_to_first_piece: p.applies_to_first_piece,
+              applies_to_pdi: p.applies_to_pdi,
+            }))
+        )
+      : [
+        {
+          seq_no: 1,
+          param_name: "Visual Inspection",
+          feature_group: "VISUAL_NDT",
+          nominal_value: "",
+          tol_plus: "",
+          tol_minus: "",
+          fit_class: "",
+          spec_text: "",
+          instrument_code: "VISUAL",
+          applies_to_first_piece: true,
+          applies_to_pdi: true,
+        },
+      ]
   );
 
   function toggleConnOpt(opt: string) {
@@ -236,7 +265,7 @@ export function ComponentFormModal({
         hydro_pressure_kgcm2: toNumOrNull(v.hydro_pressure_kgcm2),
         job_work_rate_inr: Number(v.job_work_rate_inr || 0),
       })),
-      inspection_params: params.map((p, i) => {
+      inspection_params: orderParamsWithVisualLast(params).map((p, i) => {
         const parsedNom = parseNominalInput(p.nominal_value);
         return {
           ...p,
@@ -909,30 +938,62 @@ export function ComponentFormModal({
                 <p className="text-xs text-slate-600">
                   Dimensional bores, PCD, tappings, and visual checks printed on First Piece &amp; PDI Reports.
                 </p>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setParams([
-                      ...params,
-                      {
-                        seq_no: params.length + 1,
-                        param_name: "",
-                        feature_group: "TURNING_BORE_OD",
-                        nominal_value: "",
-                        tol_plus: "",
-                        tol_minus: "",
-                        fit_class: "",
-                        spec_text: "",
-                        instrument_code: "VC",
-                        applies_to_first_piece: true,
-                        applies_to_pdi: true,
-                      },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add Parameter
-                </button>
+                <div className="flex items-center gap-2">
+                  {!params.some((p) => /visual/i.test(p.param_name)) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setParams(
+                          orderParamsWithVisualLast([
+                            ...params,
+                            {
+                              seq_no: params.length + 1,
+                              param_name: "Visual Inspection",
+                              feature_group: "VISUAL_NDT",
+                              nominal_value: "",
+                              tol_plus: "",
+                              tol_minus: "",
+                              fit_class: "",
+                              spec_text: "",
+                              instrument_code: "VISUAL",
+                              applies_to_first_piece: true,
+                              applies_to_pdi: true,
+                            },
+                          ])
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add Visual Inspection
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setParams(
+                        orderParamsWithVisualLast([
+                          ...params,
+                          {
+                            seq_no: params.length + 1,
+                            param_name: "",
+                            feature_group: "TURNING_BORE_OD",
+                            nominal_value: "",
+                            tol_plus: "",
+                            tol_minus: "",
+                            fit_class: "",
+                            spec_text: "",
+                            instrument_code: "VC",
+                            applies_to_first_piece: true,
+                            applies_to_pdi: true,
+                          },
+                        ])
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Parameter
+                  </button>
+                </div>
               </div>
 
               {params.length === 0 ? (

@@ -25,6 +25,7 @@ async function HrmsContent({
       targetMonth={data.targetMonth}
       todayDate={data.todayDate}
       workers={data.workers}
+      deletedWorkers={data.deletedWorkers}
       commonLeaves={data.commonLeaves}
       attendance={data.attendance}
       salaryRecords={data.salaryRecords}

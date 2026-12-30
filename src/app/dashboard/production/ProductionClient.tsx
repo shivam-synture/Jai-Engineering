@@ -11,6 +11,7 @@ import type {
   CastingPieceRow,
   ComponentParamRow,
   InspectionReportRow,
+  LockedPoConfig,
   PoOption,
 } from "@/lib/dal/operations";
 import type { MasterLookupRow } from "@/lib/dal/masters";
@@ -18,7 +19,12 @@ import type { OperatorOption } from "@/lib/dal/hrms";
 import type { Customer } from "@/types/erp";
 import { PrintFrame } from "@/components/PrintFrame";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
-import { getDefaultObservationValue, nextDocNo } from "@/lib/utils/inspection-defaults";
+import { DismissibleBanner } from "@/components/DismissibleBanner";
+import {
+  getDefaultObservationValue,
+  nextDocNo,
+  splitInspectionParamDescription,
+} from "@/lib/utils/inspection-defaults";
 import { Cog, Edit3, FileText, Printer } from "lucide-react";
 
 const PIECE_STATUSES = [
@@ -38,6 +44,7 @@ export function ProductionClient({
   machineOptions = [],
   operatorOptions = [],
   source,
+  lockedPo,
 }: {
   pieces: CastingPieceRow[];
   inpirReports: InspectionReportRow[];
@@ -47,16 +54,29 @@ export function ProductionClient({
   machineOptions?: MasterLookupRow[];
   operatorOptions?: OperatorOption[];
   source: "supabase" | "preview";
+  lockedPo?: LockedPoConfig;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialTrack = (searchParams.get("track") as CustomerTrack | null) ?? "ALL";
   const [track, setTrack] = useState<CustomerTrack>(
-    initialTrack === "KSB" || initialTrack === "JSONS" ? initialTrack : "ALL"
+    lockedPo
+      ? lockedPo.flow_type === "FOUNDRY_MEDIATED"
+        ? "JSONS"
+        : "KSB"
+      : initialTrack === "KSB" || initialTrack === "JSONS"
+        ? initialTrack
+        : "ALL"
   );
-  const [selectedPoId, setSelectedPoId] = useState<string>(searchParams.get("po") ?? "");
-  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(searchParams.get("poLine") ?? "");
-  const [challanFilter, setChallanFilter] = useState<string>(searchParams.get("challan") ?? "");
+  const [selectedPoId, setSelectedPoId] = useState<string>(
+    lockedPo ? lockedPo.id : (searchParams.get("po") ?? "")
+  );
+  const [selectedPoLineId, setSelectedPoLineId] = useState<string>(
+    lockedPo ? "" : (searchParams.get("poLine") ?? "")
+  );
+  const [challanFilter, setChallanFilter] = useState<string>(
+    lockedPo ? "" : (searchParams.get("challan") ?? "")
+  );
   const [isPending, startTransition] = useTransition();
   const [tab, setTab] = useState<"inpir" | "pieces">("inpir");
   const [printReport, setPrintReport] = useState<InspectionReportRow | null>(null);
@@ -135,8 +155,10 @@ export function ProductionClient({
 
   const [reportNo, setReportNo] = useState(() =>
     nextDocNo(
-      inpirReports.map((r) => r.report_no),
-      track === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028"
+      lockedPo?.existingDocNos?.inpir ?? inpirReports.map((r) => r.report_no),
+      (lockedPo ? lockedPo.flow_type === "FOUNDRY_MEDIATED" : track === "JSONS")
+        ? "JAI/INPIR/036"
+        : "JAI/INPIR/028"
     )
   );
   const [opStartDate, setOpStartDate] = useState(
@@ -237,30 +259,54 @@ export function ProductionClient({
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Shop-Floor Machining &amp; 1st Piece Inspection (JAI/INPIR/028)
-        </h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          In-Process 1st Piece Inspection with Machine No. &amp; Operator tracking, plus piece-level status updates.
-        </p>
-      </div>
+      {!lockedPo && (
+        <>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              Shop-Floor Machining &amp; 1st Piece Inspection (JAI/INPIR/028)
+            </h1>
+            <p className="text-sm text-slate-600 mt-0.5">
+              In-Process 1st Piece Inspection with Machine No. &amp; Operator tracking, plus piece-level status updates.
+            </p>
+          </div>
 
-      <ProcessTrackBar
-        track={track}
-        onTrackChange={(t) => {
-          setTrack(t);
-          setReportNo(t === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028");
-        }}
-        activeStep={2}
-        poOptions={poOptions}
-        selectedPoId={selectedPoId}
-        onPoChange={setSelectedPoId}
-        selectedPoLineId={selectedPoLineId}
-        onPoLineChange={setSelectedPoLineId}
-        challanFilter={challanFilter}
-        onChallanFilterChange={setChallanFilter}
-      />
+          <ProcessTrackBar
+            track={track}
+            onTrackChange={(t) => {
+              setTrack(t);
+              setReportNo(t === "JSONS" ? "JAI/INPIR/036" : "JAI/INPIR/028");
+            }}
+            activeStep={2}
+            poOptions={poOptions}
+            selectedPoId={selectedPoId}
+            onPoChange={setSelectedPoId}
+            selectedPoLineId={selectedPoLineId}
+            onPoLineChange={setSelectedPoLineId}
+            challanFilter={challanFilter}
+            onChallanFilterChange={setChallanFilter}
+          />
+        </>
+      )}
+
+      {lockedPo && activePo && activePo.lines.length > 1 && (
+        <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+          <span className="font-semibold text-slate-700">
+            Component Filter (PO {lockedPo.ksb_po_no}):
+          </span>
+          <select
+            value={selectedPoLineId}
+            onChange={(e) => setSelectedPoLineId(e.target.value)}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All PO Components ({activePo.lines.length})</option>
+            {activePo.lines.map((l) => (
+              <option key={l.po_line_item_id} value={l.po_line_item_id}>
+                Item {l.line_item_no} · {l.component_name} ({l.size_label}) · {l.ksb_ordered_qty} Nos
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2">
         <button
@@ -345,16 +391,16 @@ export function ProductionClient({
                 </div>
               </div>
 
-              {err && (
-                <div className="rounded bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
-                  {err}
-                </div>
-              )}
-              {okMsg && (
-                <div className="rounded bg-emerald-50 border border-emerald-200 p-2.5 text-xs text-emerald-800">
-                  {okMsg}
-                </div>
-              )}
+              <DismissibleBanner
+                variant="error"
+                message={err}
+                onClose={() => setErr(null)}
+              />
+              <DismissibleBanner
+                variant="success"
+                message={okMsg}
+                onClose={() => setOkMsg(null)}
+              />
 
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
                 <div className="sm:col-span-2">
@@ -787,7 +833,9 @@ export function ProductionClient({
             <table className="w-full border-collapse border border-slate-600 text-[11px]">
               <thead>
                 <tr className="bg-slate-100">
-                  <th className="border border-slate-600 px-2 py-1 text-left">Description</th>
+                  <th colSpan={2} className="border border-slate-600 px-2 py-1 text-left">
+                    Description
+                  </th>
                   <th className="border border-slate-600 px-2 py-1 text-center w-16">Inst.</th>
                   <th className="border border-slate-600 px-2 py-1 text-center w-28">
                     Observation
@@ -804,17 +852,24 @@ export function ProductionClient({
                 {blankParams
                   .slice()
                   .sort((a, b) => a.seq_no - b.seq_no)
-                  .map((cp) => (
-                    <tr key={cp.id}>
-                      <td className="border border-slate-600 px-2 py-1.5">{cp.param_name}</td>
-                      <td className="border border-slate-600 px-2 py-1.5 text-center font-mono">
-                        {cp.instrument_code}
-                      </td>
-                      <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
-                      <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
-                      <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
-                    </tr>
-                  ))}
+                  .map((cp) => {
+                    const { name: paramLabel, value: paramValue } =
+                      splitInspectionParamDescription(cp);
+                    return (
+                      <tr key={cp.id}>
+                        <td className="border border-slate-600 px-2 py-1.5">{paramLabel}</td>
+                        <td className="border border-slate-600 px-2 py-1.5 text-right font-mono whitespace-nowrap w-32">
+                          {paramValue || "\u00A0"}
+                        </td>
+                        <td className="border border-slate-600 px-2 py-1.5 text-center font-mono">
+                          {cp.instrument_code}
+                        </td>
+                        <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
+                        <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
+                        <td className="border border-slate-600 px-2 py-1.5">&nbsp;</td>
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
           </div>

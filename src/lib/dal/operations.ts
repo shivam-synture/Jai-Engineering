@@ -154,11 +154,32 @@ export interface CastingPieceRow {
   } | null;
 }
 
+export interface LockedPoConfig {
+  id: string;
+  ksb_po_no: string;
+  ksb_po_date?: string | null;
+  foundry_po_ref?: string | null;
+  flow_type: "DIRECT" | "FOUNDRY_MEDIATED";
+  customer_id: string;
+  end_oem_id: string;
+  existingDocNos?: {
+    inpir?: string[];
+    pdi?: string[];
+    pdiChallan?: string[];
+    hydro?: string[];
+    hydroChallan?: string[];
+    lpt?: string[];
+    challan?: string[];
+    invoice?: string[];
+  };
+}
+
 export interface InspectionReportRow {
   id: string;
   report_no: string;
   report_kind: string;
   format_code: string;
+  po_line_item_id?: string | null;
   component_id: string;
   customer_id: string;
   report_date: string;
@@ -792,7 +813,7 @@ export async function getPurchaseOrderWorkspace(poId: string) {
 
   const [
     { data: lineItems },
-    { data: allBalances },
+    { data: instruments },
     allReports,
     allHydro,
     allLpt,
@@ -809,7 +830,7 @@ export async function getPurchaseOrderWorkspace(poId: string) {
       )
       .eq("purchase_order_id", poId)
       .order("line_item_no", { ascending: true }),
-    supabase.from("v_po_dual_balance").select("*"),
+    supabase.from("instruments").select("*").order("ident_no", { ascending: true }).limit(60),
     listInspectionReports(),
     listHydroCertificates(),
     listLptCertificates(),
@@ -819,34 +840,33 @@ export async function getPurchaseOrderWorkspace(poId: string) {
   const allInvoices = dispatchDocs.invoices;
 
   const lineIds = (lineItems ?? []).map((l) => (l as { id: string }).id);
-  const { data: inwardBatches } =
+  const [{ data: allBalances }, { data: inwardBatches }, { data: pieces }] =
     lineIds.length > 0
-      ? await supabase
-          .from("inward_batches")
-          .select("*")
-          .in("po_line_item_id", lineIds)
-          .order("received_date", { ascending: false })
-      : { data: [] };
-
-  const { data: pieces } =
-    lineIds.length > 0
-      ? await supabase
-          .from("casting_pieces")
-          .select(
+      ? await Promise.all([
+          supabase.from("v_po_dual_balance").select("*").in("po_line_item_id", lineIds),
+          supabase
+            .from("inward_batches")
+            .select("*")
+            .in("po_line_item_id", lineIds)
+            .order("received_date", { ascending: false }),
+          supabase
+            .from("casting_pieces")
+            .select(
+              `
+              id, inward_batch_id, po_line_item_id, jai_serial_no, heat_no, po_piece_ref, jsons_po_seq_ref,
+              current_status, repair_cycle_count, incoming_crack_note, created_at,
+              po_line:po_line_items(
+                id, unit_rate_inr, production_order_no, raw_material_code, product_code, jsons_po_seq_no, draw_ref_no,
+                purchase_order:purchase_orders(id, flow_type, ksb_po_no, ksb_po_date, customer_id, end_oem_id),
+                component:components(id, name, size_label, base_drawing_no, drawing_rev, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
+                variant:component_variants(id, material_grade, in_code, raw_code, flange_standard)
+              )
             `
-            id, inward_batch_id, po_line_item_id, jai_serial_no, heat_no, po_piece_ref, jsons_po_seq_ref,
-            current_status, repair_cycle_count, incoming_crack_note, created_at,
-            po_line:po_line_items(
-              id, unit_rate_inr, production_order_no, raw_material_code, product_code, jsons_po_seq_no, draw_ref_no,
-              purchase_order:purchase_orders(id, flow_type, ksb_po_no, ksb_po_date, customer_id, end_oem_id),
-              component:components(id, name, size_label, base_drawing_no, drawing_rev, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
-              variant:component_variants(id, material_grade, in_code, raw_code, flange_standard)
             )
-          `
-          )
-          .in("po_line_item_id", lineIds)
-          .order("jai_serial_no", { ascending: true })
-      : { data: [] };
+            .in("po_line_item_id", lineIds)
+            .order("jai_serial_no", { ascending: true }),
+        ])
+      : [{ data: [] }, { data: [] }, { data: [] }];
 
   const pieceIds = new Set((pieces ?? []).map((p) => (p as { id: string }).id));
   const lineIdSet = new Set(lineIds);
@@ -858,26 +878,57 @@ export async function getPurchaseOrderWorkspace(poId: string) {
       .map((b) => [b.po_line_item_id, b])
   );
 
-  const poReports = allReports.filter((r) =>
-    (r.observations ?? []).some((o) => pieceIds.has(o.casting_piece_id))
+  const foundryPoRef = ((po as { foundry_po_ref?: string | null }).foundry_po_ref ?? "").trim();
+  const lineJsonsSeqs = new Set(
+    (lineItems ?? [])
+      .map((l) => (l as { jsons_po_seq_no?: string | null }).jsons_po_seq_no)
+      .filter((s): s is string => Boolean(s))
+  );
+  const matchesPoPrefix = (val: string | null | undefined) => {
+    if (!val) return false;
+    const v = val.trim();
+    return v === ksbPoNo || v.startsWith(`${ksbPoNo}/`);
+  };
+
+  const poReports = allReports.filter(
+    (r) =>
+      (r.po_line_item_id ? lineIdSet.has(r.po_line_item_id) : false) ||
+      (r.observations ?? []).some((o) => pieceIds.has(o.casting_piece_id))
   );
   const poHydro = allHydro.filter(
     (h) =>
-      h.po_no === ksbPoNo ||
+      matchesPoPrefix(h.po_no) ||
       (h.pieces ?? []).some((hp) => hp.piece && pieceIds.has(hp.piece.id))
   );
   const poLpt = allLpt.filter(
-    (l) => l.ksb_po_no === ksbPoNo || (l.ksb_po_no ?? "").startsWith(`${ksbPoNo}/`)
+    (l) =>
+      matchesPoPrefix(l.ksb_po_no) ||
+      (foundryPoRef ? l.po_sequence_no === foundryPoRef : false) ||
+      (l.po_sequence_no ? lineJsonsSeqs.has(l.po_sequence_no) : false)
   );
   const poChallans = allChallans.filter(
     (c) =>
-      c.po_no === ksbPoNo ||
+      matchesPoPrefix(c.po_no) ||
       (c.pieces ?? []).some((cp) => cp.piece && pieceIds.has(cp.piece.id))
   );
   const poChallanIds = new Set(poChallans.map((c) => c.id));
   const poInvoices = allInvoices.filter(
-    (inv) => inv.po_no === ksbPoNo || inv.ksb_po_no === ksbPoNo || poChallanIds.has(inv.challan_id)
+    (inv) =>
+      matchesPoPrefix(inv.po_no) ||
+      matchesPoPrefix(inv.ksb_po_no) ||
+      poChallanIds.has(inv.challan_id)
   );
+
+  const existingDocNos = {
+    inpir: allReports.filter((r) => r.report_kind === "INPIR").map((r) => r.report_no),
+    pdi: allReports.filter((r) => r.report_kind === "PDI").map((r) => r.report_no),
+    pdiChallan: allReports.map((r) => r.challan_no).filter((x): x is string => Boolean(x)),
+    hydro: allHydro.map((h) => h.certificate_no),
+    hydroChallan: allHydro.map((h) => h.challan_no).filter((x): x is string => Boolean(x)),
+    lpt: allLpt.map((l) => l.certificate_no),
+    challan: allChallans.map((c) => c.challan_no),
+    invoice: allInvoices.map((i) => i.invoice_no),
+  };
 
   return {
     po: po as unknown as {
@@ -930,10 +981,12 @@ export async function getPurchaseOrderWorkspace(poId: string) {
       jsons_dc_no: string | null;
     }[],
     pieces: (pieces ?? []) as unknown as CastingPieceRow[],
+    instruments: (instruments ?? []) as InstrumentRow[],
     reports: poReports,
     hydroCerts: poHydro,
     lptCerts: poLpt,
     challans: poChallans,
     invoices: poInvoices,
+    existingDocNos,
   };
 }

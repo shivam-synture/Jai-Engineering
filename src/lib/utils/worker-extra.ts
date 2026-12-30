@@ -8,11 +8,24 @@ export interface WorkerExtraMetadata {
   education?: string | null;
   work_experience?: string | null;
   bank_account_type?: "SAVING" | "CURRENT" | null;
+  esic_applicable?: boolean | null;
+  advance_balance_inr?: number | null;
+}
+
+export interface SalaryExtraMetadata {
+  per_day_rate_inr?: number | null;
+  rate_per_hour_inr?: number | null;
+  esic_inr?: number | null;
+  advance_balance_inr?: number | null;
 }
 
 const EXTRA_START = "[WORKER_EXTRA_JSON]";
 const EXTRA_END = "[/WORKER_EXTRA_JSON]";
 const EXTRA_REGEX = /\n*\[WORKER_EXTRA_JSON\]([\s\S]*?)\[\/WORKER_EXTRA_JSON\]\s*$/;
+
+const SAL_EXTRA_START = "[SALARY_EXTRA_JSON]";
+const SAL_EXTRA_END = "[/SALARY_EXTRA_JSON]";
+const SAL_EXTRA_REGEX = /\n*\[SALARY_EXTRA_JSON\]([\s\S]*?)\[\/SALARY_EXTRA_JSON\]\s*$/;
 
 /**
  * Strips any serialized extra-fields block from plain worker notes and
@@ -45,7 +58,7 @@ export function decodeWorkerNotesAndExtra(rawNotes: string | null | undefined): 
 
 /**
  * Appends extended worker metadata to notes when the live DB has not yet
- * applied migration 0008, preserving all Excel fields without data loss.
+ * applied migrations 0008/0009, preserving all fields without data loss.
  */
 export function encodeWorkerNotesWithExtra(
   plainNotes: string | null | undefined,
@@ -65,6 +78,10 @@ export function encodeWorkerNotesWithExtra(
   if (extra.bank_account_type && extra.bank_account_type !== "SAVING") {
     compact.bank_account_type = extra.bank_account_type;
   }
+  if (extra.esic_applicable) compact.esic_applicable = true;
+  if (typeof extra.advance_balance_inr === "number" && extra.advance_balance_inr > 0) {
+    compact.advance_balance_inr = extra.advance_balance_inr;
+  }
 
   if (Object.keys(compact).length === 0) {
     return clean;
@@ -75,8 +92,68 @@ export function encodeWorkerNotesWithExtra(
 }
 
 /**
+ * Strips any serialized salary extra-fields block from salary record notes.
+ */
+export function decodeSalaryNotesAndExtra(rawNotes: string | null | undefined): {
+  notes: string | null;
+  extra: SalaryExtraMetadata;
+} {
+  if (!rawNotes) return { notes: null, extra: {} };
+  const match = rawNotes.match(SAL_EXTRA_REGEX);
+  if (!match) {
+    const trimmed = rawNotes.trim();
+    return { notes: trimmed || null, extra: {} };
+  }
+
+  let extra: SalaryExtraMetadata = {};
+  try {
+    const parsed = JSON.parse(match[1]) as SalaryExtraMetadata;
+    if (parsed && typeof parsed === "object") {
+      extra = parsed;
+    }
+  } catch {
+    extra = {};
+  }
+
+  const cleanNotes = rawNotes.slice(0, match.index).trim();
+  return { notes: cleanNotes || null, extra };
+}
+
+/**
+ * Appends extended salary metadata to notes when migration 0009 has not
+ * yet been executed in Supabase.
+ */
+export function encodeSalaryNotesWithExtra(
+  plainNotes: string | null | undefined,
+  extra: SalaryExtraMetadata
+): string | null {
+  const { notes: clean } = decodeSalaryNotesAndExtra(plainNotes);
+  const compact: SalaryExtraMetadata = {};
+
+  if (typeof extra.per_day_rate_inr === "number" && extra.per_day_rate_inr > 0) {
+    compact.per_day_rate_inr = extra.per_day_rate_inr;
+  }
+  if (typeof extra.rate_per_hour_inr === "number" && extra.rate_per_hour_inr > 0) {
+    compact.rate_per_hour_inr = extra.rate_per_hour_inr;
+  }
+  if (typeof extra.esic_inr === "number" && extra.esic_inr > 0) {
+    compact.esic_inr = extra.esic_inr;
+  }
+  if (typeof extra.advance_balance_inr === "number" && extra.advance_balance_inr > 0) {
+    compact.advance_balance_inr = extra.advance_balance_inr;
+  }
+
+  if (Object.keys(compact).length === 0) {
+    return clean;
+  }
+
+  const tag = `${SAL_EXTRA_START}${JSON.stringify(compact)}${SAL_EXTRA_END}`;
+  return clean ? `${clean}\n\n${tag}` : tag;
+}
+
+/**
  * Detects Postgres / PostgREST missing-column errors so actions can fall back
- * cleanly if migration 0008 has not been executed in Supabase yet.
+ * cleanly if migrations 0008/0009 have not been executed in Supabase yet.
  */
 export function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;

@@ -14,6 +14,7 @@ import type {
   PartyType,
   ProcurementFlowType,
 } from "@/types/erp";
+import { DismissibleBanner } from "@/components/DismissibleBanner";
 import {
   Building2,
   CheckCircle2,
@@ -251,20 +252,11 @@ export function CustomersClient({
         </button>
       </div>
 
-      {feedback && (
-        <div
-          className={`rounded-md border px-4 py-2.5 text-sm flex items-center justify-between ${
-            feedback.type === "ok"
-              ? "bg-emerald-50 border-emerald-200 text-emerald-900"
-              : "bg-rose-50 border-rose-200 text-rose-900"
-          }`}
-        >
-          <span>{feedback.msg}</span>
-          <button type="button" onClick={() => setFeedback(null)}>
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+      <DismissibleBanner
+        variant={feedback?.type === "ok" ? "success" : "error"}
+        message={feedback?.msg}
+        onClose={() => setFeedback(null)}
+      />
 
       {/* Filter Bar */}
       <div className="rounded-lg bg-white border border-slate-200 p-3 flex flex-col md:flex-row md:items-center justify-between gap-3">

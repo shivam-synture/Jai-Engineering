@@ -23,12 +23,15 @@ import {
   InwardRegisterFields,
   type InwardRegisterMeta,
 } from "@/components/InwardRegisterFields";
+import { CommonInwardRegisterModal } from "@/components/CommonInwardRegisterModal";
 import {
   ArrowRight,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardList,
   Edit3,
+  FileSpreadsheet,
   PackagePlus,
   Plus,
   Trash2,
@@ -108,6 +111,7 @@ export function OrdersClient({
   } | null>(null);
   const [confirmDeletePo, setConfirmDeletePo] = useState(false);
   const [inwardTarget, setInwardTarget] = useState<PoBalanceRow | null>(null);
+  const [registerModalOpen, setRegisterModalOpen] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [inwardErr, setInwardErr] = useState<string | null>(null);
 
@@ -223,7 +227,11 @@ export function OrdersClient({
 
   function openInwardModal(row: PoBalanceRow) {
     const existingPieces = pieces.filter((p) => p.po_line_item_id === row.po_line_item_id);
-    const defaultQty = Math.max(1, row.ksb_ordered_qty - (row.qty_received_total || 0));
+    const ordered = Number(row.ksb_ordered_qty ?? 0);
+    const recd = Number(row.qty_received_total ?? 0);
+    const pending = Math.max(0, ordered - recd);
+    if (ordered <= 0 || pending <= 0) return;
+    const defaultQty = pending;
     const detail = poLineDetails.find((d) => d.id === row.po_line_item_id);
     const catalogComp = components.find((c) => c.id === detail?.component_id);
     const comp = detail?.component ?? catalogComp;
@@ -435,6 +443,16 @@ export function OrdersClient({
   function handleLogInward(e: React.FormEvent) {
     e.preventDefault();
     if (!inwardTarget) return;
+    const pending = Math.max(
+      0,
+      Number(inwardTarget.ksb_ordered_qty ?? 0) - Number(inwardTarget.qty_received_total ?? 0)
+    );
+    if (pending <= 0 || pieceDrafts.length > pending) {
+      setInwardErr(
+        `Cannot log ${pieceDrafts.length} piece(s): only ${pending} pending inward against Ordered ${inwardTarget.ksb_ordered_qty} (already Recd ${inwardTarget.qty_received_total}).`
+      );
+      return;
+    }
     setInwardErr(null);
     startTransition(async () => {
       const res = await logInwardBatchAction({
@@ -473,13 +491,22 @@ export function OrdersClient({
             KSB PO Entry (Vendor 5789006), Dual-Balance Tracking &amp; Casting Serialization (Job Sr. No. &amp; Heat Code).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openNewPoModal}
-          className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" /> New Purchase Order
-        </button>
+        <div className="flex flex-wrap gap-2 justify-end">
+          <button
+            type="button"
+            onClick={() => setRegisterModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100"
+          >
+            <FileSpreadsheet className="h-4 w-4" /> Common Inward Register (Excel)
+          </button>
+          <button
+            type="button"
+            onClick={openNewPoModal}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" /> New Purchase Order
+          </button>
+        </div>
       </div>
 
       <ProcessTrackBar track={track} onTrackChange={setTrack} activeStep={1} />
@@ -590,14 +617,37 @@ export function OrdersClient({
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openInwardModal(r)}
-                            className="inline-flex items-center gap-1 rounded bg-blue-50 border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
-                          >
-                            <PackagePlus className="h-3.5 w-3.5" />
-                            Log Inward
-                          </button>
+                          {(() => {
+                            const ordered = Number(r.ksb_ordered_qty ?? 0);
+                            const recd = Number(r.qty_received_total ?? 0);
+                            const pendingInward = Math.max(0, ordered - recd);
+                            if (ordered <= 0) {
+                              return (
+                                <span className="inline-flex items-center rounded bg-slate-100 border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600">
+                                  Ordered Qty: 0
+                                </span>
+                              );
+                            }
+                            if (pendingInward > 0) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => openInwardModal(r)}
+                                  className="inline-flex items-center gap-1 rounded bg-blue-50 border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                                  title={`Pending Inward: ${pendingInward} of ${ordered}`}
+                                >
+                                  <PackagePlus className="h-3.5 w-3.5" />
+                                  Log Inward ({pendingInward})
+                                </button>
+                              );
+                            }
+                            return (
+                              <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-2 py-1 text-[11px] font-medium text-emerald-700">
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                All Recd ({recd}/{ordered})
+                              </span>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() =>
@@ -1237,7 +1287,16 @@ export function OrdersClient({
                   Log Inward Castings &amp; Assign Job Sr. Nos.
                 </h2>
                 <div className="text-xs text-slate-500">
-                  PO {inwardTarget.ksb_po_no} · {inwardTarget.component_name} ({inwardTarget.size_label})
+                  PO {inwardTarget.ksb_po_no} · {inwardTarget.component_name} ({inwardTarget.size_label}) ·
+                  Ordered: <strong>{inwardTarget.ksb_ordered_qty}</strong> · Recd:{" "}
+                  <strong>{inwardTarget.qty_received_total}</strong> · Pending:{" "}
+                  <strong className="text-blue-700">
+                    {Math.max(
+                      0,
+                      Number(inwardTarget.ksb_ordered_qty ?? 0) -
+                      Number(inwardTarget.qty_received_total ?? 0)
+                    )}
+                  </strong>
                 </div>
               </div>
               <button type="button" onClick={() => setInwardTarget(null)}>
@@ -1293,14 +1352,31 @@ export function OrdersClient({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Received Qty</label>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Received Qty (max{" "}
+                  {Math.max(
+                    1,
+                    Number(inwardTarget.ksb_ordered_qty ?? 0) -
+                    Number(inwardTarget.qty_received_total ?? 0)
+                  )}
+                  )
+                </label>
                 <input
                   type="number"
                   min={1}
-                  max={1000}
+                  max={Math.max(
+                    1,
+                    Number(inwardTarget.ksb_ordered_qty ?? 0) -
+                    Number(inwardTarget.qty_received_total ?? 0)
+                  )}
                   value={inwardForm.qty}
                   onChange={(e) => {
-                    const q = Math.max(1, Math.min(1000, Number(e.target.value) || 1));
+                    const maxPending = Math.max(
+                      1,
+                      Number(inwardTarget.ksb_ordered_qty ?? 0) -
+                      Number(inwardTarget.qty_received_total ?? 0)
+                    );
+                    const q = Math.max(1, Math.min(maxPending, Number(e.target.value) || 1));
                     const existingCount = pieces.filter(
                       (p) => p.po_line_item_id === inwardTarget.po_line_item_id
                     ).length;
@@ -1552,6 +1628,13 @@ export function OrdersClient({
             </div>
           </form>
         </div>
+      )}
+      {registerModalOpen && (
+        <CommonInwardRegisterModal
+          open={registerModalOpen}
+          onClose={() => setRegisterModalOpen(false)}
+          initialTrack={track}
+        />
       )}
     </div>
   );

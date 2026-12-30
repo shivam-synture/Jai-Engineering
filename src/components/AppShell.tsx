@@ -1,3 +1,4 @@
+import Image from "next/image";
 import Link from "next/link";
 import { connection } from "next/server";
 import { getViewerContext } from "@/lib/dal/auth";
@@ -29,9 +30,13 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
         <div className="px-4 py-4 border-b border-slate-800 flex items-center justify-between lg:block shrink-0">
           <div>
             <Link href="/dashboard" className="flex items-center gap-2.5 group">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded bg-blue-600 font-mono text-sm font-bold text-white">
-                JE
-              </span>
+              <Image
+                src="/images/logo.png"
+                alt="Jai Engineering & Repairing Works Logo"
+                width={32}
+                height={32}
+                className="h-8 w-8 rounded-full object-contain shrink-0"
+              />
               <div>
                 <div className="text-sm font-semibold tracking-tight text-white">
                   Jai Engineering ERP

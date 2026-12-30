@@ -34,7 +34,8 @@ export async function proxy(request: NextRequest) {
   const isPublicPath =
     pathname === "/" ||
     pathname === "/login" ||
-    pathname.startsWith("/api/");
+    pathname.startsWith("/api/") ||
+    pathname.startsWith("/favicon_io/");
 
   if (!user && !isPublicPath) {
     const loginUrl = request.nextUrl.clone();
@@ -48,6 +49,6 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|favicon_io/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|webmanifest)$).*)",
   ],
 };

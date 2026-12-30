@@ -1,3 +1,4 @@
+import Image from "next/image";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -15,9 +16,14 @@ export default function LandingPage() {
       <header className="border-b border-slate-200 bg-white/95 sticky top-0 z-20 backdrop-blur">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <span className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-blue-700 font-mono text-sm font-bold text-white">
-              JE
-            </span>
+            <Image
+              src="/images/logo.png"
+              alt="Jai Engineering & Repairing Works Logo"
+              width={36}
+              height={36}
+              priority
+              className="h-9 w-9 rounded-full object-contain shrink-0"
+            />
             <div>
               <div className="text-sm font-bold tracking-tight text-slate-900">
                 Jai Engineering &amp; Repairing Works

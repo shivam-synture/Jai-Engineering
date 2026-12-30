@@ -51,8 +51,14 @@ export function ComponentCombobox({
       const hay = [
         c.name,
         c.size_label,
+        c.pump_series,
+        c.catalog_code,
         c.base_drawing_no,
-        ...(c.variants ?? []).flatMap((v) => [v.in_code ?? "", v.material_grade ?? ""]),
+        ...(c.variants ?? []).flatMap((v) => [
+          v.in_code ?? "",
+          v.raw_code ?? "",
+          v.material_grade ?? "",
+        ]),
       ]
         .join(" ")
         .toLowerCase();
@@ -103,6 +109,9 @@ export function ComponentCombobox({
 
       {open && (
         <div className="absolute left-0 right-0 z-50 mt-1 max-h-60 overflow-y-auto rounded-md border border-slate-200 bg-white shadow-lg">
+          <div className="sticky top-0 z-10 border-b border-slate-100 bg-slate-50 px-3 py-1 text-[10px] text-slate-500">
+            Showing {filtered.length} of {components.length} components
+          </div>
           {filtered.length === 0 ? (
             <div className="px-3 py-2 text-xs text-slate-500">
               No matching components found.

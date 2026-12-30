@@ -1,23 +1,34 @@
 "use client";
 
+import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
 
 export function PrintFrame({
   open,
   title,
   onClose,
+  orientation = "portrait",
   children,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
+  orientation?: "portrait" | "landscape";
   children: React.ReactNode;
 }) {
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
+  const isLandscape = orientation === "landscape";
 
-  return (
-    <div className="print-backdrop fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 flex items-start justify-center">
-      <div className="print-dialog w-full max-w-[222mm] rounded-lg bg-white shadow-xl border border-slate-300 overflow-hidden my-4">
+  return createPortal(
+    <div className="print-backdrop fixed inset-0 z-[70] overflow-y-auto bg-slate-900/60 p-4 flex items-start justify-center">
+      {isLandscape && (
+        <style>{`@media print { @page { size: A4 landscape; margin: 0; } }`}</style>
+      )}
+      <div
+        className={`print-dialog w-full rounded-lg bg-white shadow-xl border border-slate-300 overflow-hidden my-4 ${
+          isLandscape ? "print-dialog-landscape max-w-[308mm]" : "max-w-[222mm]"
+        }`}
+      >
         <div className="no-print flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3">
           <div className="text-sm font-semibold text-slate-900">{title}</div>
           <div className="flex items-center gap-2">
@@ -27,7 +38,7 @@ export function PrintFrame({
               className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
             >
               <Printer className="h-3.5 w-3.5" />
-              Print / Save A4 PDF
+              {isLandscape ? "Print / Save A4 Landscape PDF" : "Print / Save A4 PDF"}
             </button>
             <button
               type="button"
@@ -38,10 +49,19 @@ export function PrintFrame({
             </button>
           </div>
         </div>
-        <div className="print-sheet w-full sm:w-[210mm] min-h-[297mm] mx-auto p-[10mm] sm:p-[12mm] bg-white text-slate-900 box-border">
-          {children}
+        <div className="overflow-x-auto print:overflow-visible">
+          <div
+            className={`print-sheet bg-white text-slate-900 box-border mx-auto ${
+              isLandscape
+                ? "print-sheet-landscape w-full min-w-[277mm] sm:w-[297mm] min-h-[210mm] p-[8mm] sm:p-[10mm]"
+                : "w-full sm:w-[210mm] min-h-[297mm] p-[10mm] sm:p-[12mm]"
+            }`}
+          >
+            {children}
+          </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
