@@ -1,27 +1,24 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
-import { getOperationalSummary, listComponentParamsByIds } from "@/lib/dal/operations";
+import { getOperationalSummary, listRegisterParamHints } from "@/lib/dal/operations";
 import { listCustomers } from "@/lib/dal/customers";
 import { listAllComponentsForSelection } from "@/lib/dal/components";
 import { OrdersClient } from "./OrdersClient";
 
 async function OrdersContent() {
   await connection();
-  const [ops, custRes, allComponents] = await Promise.all([
+  const [ops, custRes, allComponents, paramsByComponent] = await Promise.all([
     getOperationalSummary(),
     listCustomers(),
     listAllComponentsForSelection(),
+    listRegisterParamHints(),
   ]);
-
-  const compIds = Array.from(
-    new Set(ops.poLineDetails.map((d) => d.component_id).filter(Boolean))
-  );
-  const paramsByComponent = await listComponentParamsByIds(compIds);
 
   return (
     <OrdersClient
       rows={ops.poBalances}
       poLineDetails={ops.poLineDetails}
+      inwardBatches={ops.inwardBatches}
       pieces={ops.pieces}
       customers={custRes.customers}
       components={allComponents}

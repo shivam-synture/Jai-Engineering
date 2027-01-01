@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
-import { getPurchaseOrderWorkspace, listComponentParamsByIds } from "@/lib/dal/operations";
+import { getPurchaseOrderWorkspace, listRegisterParamHints } from "@/lib/dal/operations";
 import { listAllComponentsForSelection } from "@/lib/dal/components";
 import { listCustomers } from "@/lib/dal/customers";
 import { listMasterLookups } from "@/lib/dal/masters";
@@ -15,22 +15,19 @@ async function PoWorkspaceContent({
 }) {
   await connection();
   const { poId } = await params;
-  const [workspace, allComponents, custRes, machineRes, operatorOptions] = await Promise.all([
-    getPurchaseOrderWorkspace(poId),
-    listAllComponentsForSelection(),
-    listCustomers(),
-    listMasterLookups({ category: "MACHINE", activeOnly: true }),
-    listActiveOperators(),
-  ]);
+  const [workspace, allComponents, custRes, machineRes, operatorOptions, paramsByComponent] =
+    await Promise.all([
+      getPurchaseOrderWorkspace(poId),
+      listAllComponentsForSelection(),
+      listCustomers(),
+      listMasterLookups({ category: "MACHINE", activeOnly: true }),
+      listActiveOperators(),
+      listRegisterParamHints(),
+    ]);
 
   if (!workspace) {
     notFound();
   }
-
-  const compIds = Array.from(
-    new Set(workspace.lineItems.map((l) => l.component_id).filter(Boolean))
-  );
-  const paramsByComponent = await listComponentParamsByIds(compIds);
 
   return (
     <PoWorkspaceClient

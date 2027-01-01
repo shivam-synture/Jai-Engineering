@@ -9,6 +9,7 @@ import {
   hydroCertificateCreateSchema,
   inspectionReportCreateSchema,
   inwardBatchCreateSchema,
+  inwardBatchUpdateSchema,
   lptCertificateCreateSchema,
   poLineItemAddSchema,
   purchaseOrderCreateSchema,
@@ -25,6 +26,208 @@ function revalidateAllErpPaths() {
   revalidatePath("/dashboard/production");
   revalidatePath("/dashboard/quality");
   revalidatePath("/dashboard/dispatch");
+}
+
+type SupabaseClientType = NonNullable<Awaited<ReturnType<typeof createSupabaseServerClient>>>;
+
+async function insertInwardBatchWithPieces(
+  supabase: SupabaseClientType,
+  poLineItemId: string,
+  input: {
+    inward_challan_no?: string | null;
+    inward_challan_date?: string | null;
+    received_date: string;
+    ksb_batch_ref?: string | null;
+    jsons_dc_no?: string | null;
+    jsons_dc_date?: string | null;
+    goods_value_inr?: number | null;
+    nature_of_processing?: string | null;
+    expected_duration_days?: number | null;
+    register_meta?: Record<string, string | null | undefined>;
+    pieces: {
+      jai_serial_no: string;
+      heat_no: string;
+      po_piece_ref?: string | null;
+      jsons_po_seq_ref?: string | null;
+      incoming_crack?: boolean;
+      incoming_crack_note?: string | null;
+    }[];
+  },
+  actorId: string | null
+): Promise<string> {
+  const { data: batch, error: batchErr } = await supabase
+    .from("inward_batches")
+    .insert({
+      po_line_item_id: poLineItemId,
+      inward_challan_no: input.inward_challan_no || null,
+      inward_challan_date: input.inward_challan_date || null,
+      received_date: input.received_date,
+      received_qty: input.pieces.length,
+      ksb_batch_ref: input.ksb_batch_ref || null,
+      jsons_dc_no: input.jsons_dc_no || null,
+      jsons_dc_date: input.jsons_dc_date || null,
+      goods_value_inr: input.goods_value_inr ?? null,
+      nature_of_processing: input.nature_of_processing || null,
+      expected_duration_days: input.expected_duration_days ?? 365,
+      register_meta: input.register_meta ?? {},
+      entered_by: actorId,
+    })
+    .select("id")
+    .single();
+
+  if (batchErr || !batch) {
+    throw new Error(batchErr?.message ?? "Failed to create inward batch.");
+  }
+
+  const piecesPayload = input.pieces.map((p) => ({
+    inward_batch_id: batch.id,
+    po_line_item_id: poLineItemId,
+    jai_serial_no: p.jai_serial_no,
+    heat_no: p.heat_no,
+    po_piece_ref: p.po_piece_ref || null,
+    jsons_po_seq_ref: p.jsons_po_seq_ref || null,
+    current_status: p.incoming_crack ? "CRACK_REJECTED" : "RECEIVED",
+    incoming_crack_note: p.incoming_crack_note || null,
+  }));
+
+  const { error: pieceErr } = await supabase.from("casting_pieces").insert(piecesPayload);
+  if (pieceErr) {
+    throw new Error(pieceErr.message);
+  }
+
+  return batch.id;
+}
+
+async function syncExistingInwardBatchWithPieces(
+  supabase: SupabaseClientType,
+  poLineItemId: string,
+  input: {
+    batch_id: string;
+    received_date: string;
+    ksb_batch_ref?: string | null;
+    jsons_dc_no?: string | null;
+    jsons_dc_date?: string | null;
+    goods_value_inr?: number | null;
+    nature_of_processing?: string | null;
+    expected_duration_days?: number | null;
+    register_meta?: Record<string, string | null | undefined>;
+    pieces: {
+      id?: string | null;
+      jai_serial_no: string;
+      heat_no: string;
+      po_piece_ref?: string | null;
+      jsons_po_seq_ref?: string | null;
+      incoming_crack?: boolean;
+      incoming_crack_note?: string | null;
+    }[];
+  }
+) {
+  const { data: existingPieces, error: fetchErr } = await supabase
+    .from("casting_pieces")
+    .select("id, jai_serial_no, current_status")
+    .eq("inward_batch_id", input.batch_id)
+    .eq("po_line_item_id", poLineItemId);
+
+  if (fetchErr) {
+    throw new Error(fetchErr.message);
+  }
+
+  const existingById = new Map(
+    (existingPieces ?? []).map((p) => [
+      p.id as string,
+      p as { id: string; jai_serial_no: string; current_status: string },
+    ])
+  );
+
+  const incomingIds = new Set(
+    input.pieces.map((p) => p.id).filter((id): id is string => Boolean(id))
+  );
+
+  for (const existing of existingById.values()) {
+    if (!incomingIds.has(existing.id)) {
+      if (existing.current_status !== "RECEIVED" && existing.current_status !== "CRACK_REJECTED") {
+        throw new Error(
+          `Cannot remove Job Sr. No. ${existing.jai_serial_no} because its status is already ${existing.current_status}.`
+        );
+      }
+      const { error: delErr } = await supabase
+        .from("casting_pieces")
+        .delete()
+        .eq("id", existing.id);
+      if (delErr) {
+        if (delErr.code === "23503") {
+          throw new Error(
+            `Cannot remove Job Sr. No. ${existing.jai_serial_no} because it is already linked to inspection, hydro, or challan records.`
+          );
+        }
+        throw new Error(delErr.message);
+      }
+    }
+  }
+
+  for (const p of input.pieces) {
+    if (p.id && existingById.has(p.id)) {
+      const prev = existingById.get(p.id)!;
+      const canToggleCrack =
+        prev.current_status === "RECEIVED" || prev.current_status === "CRACK_REJECTED";
+      const nextStatus = canToggleCrack
+        ? p.incoming_crack
+          ? "CRACK_REJECTED"
+          : "RECEIVED"
+        : prev.current_status;
+
+      const { error: updPieceErr } = await supabase
+        .from("casting_pieces")
+        .update({
+          jai_serial_no: p.jai_serial_no,
+          heat_no: p.heat_no,
+          po_piece_ref: p.po_piece_ref || null,
+          jsons_po_seq_ref: p.jsons_po_seq_ref || null,
+          incoming_crack_note: p.incoming_crack_note || null,
+          current_status: nextStatus,
+        })
+        .eq("id", p.id);
+
+      if (updPieceErr) {
+        throw new Error(updPieceErr.message);
+      }
+    } else {
+      const { error: insPieceErr } = await supabase.from("casting_pieces").insert({
+        inward_batch_id: input.batch_id,
+        po_line_item_id: poLineItemId,
+        jai_serial_no: p.jai_serial_no,
+        heat_no: p.heat_no,
+        po_piece_ref: p.po_piece_ref || null,
+        jsons_po_seq_ref: p.jsons_po_seq_ref || null,
+        current_status: p.incoming_crack ? "CRACK_REJECTED" : "RECEIVED",
+        incoming_crack_note: p.incoming_crack_note || null,
+      });
+
+      if (insPieceErr) {
+        throw new Error(insPieceErr.message);
+      }
+    }
+  }
+
+  const { error: updBatchErr } = await supabase
+    .from("inward_batches")
+    .update({
+      received_date: input.received_date,
+      received_qty: input.pieces.length,
+      ksb_batch_ref: input.ksb_batch_ref || null,
+      jsons_dc_no: input.jsons_dc_no || null,
+      jsons_dc_date: input.jsons_dc_date || null,
+      goods_value_inr: input.goods_value_inr ?? null,
+      nature_of_processing: input.nature_of_processing || null,
+      expected_duration_days: input.expected_duration_days ?? 365,
+      register_meta: input.register_meta ?? {},
+    })
+    .eq("id", input.batch_id)
+    .eq("po_line_item_id", poLineItemId);
+
+  if (updBatchErr) {
+    throw new Error(updBatchErr.message);
+  }
 }
 
 export async function createPurchaseOrderAction(
@@ -123,13 +326,38 @@ export async function createPurchaseOrderAction(
     remarks: line.remarks || null,
   }));
 
-  const { error: lineErr } = await supabase.from("po_line_items").insert(lineRows);
+  for (const line of lines) {
+    if (line.inward_batch && line.inward_batch.pieces.length > line.ksb_ordered_qty) {
+      return {
+        ok: false,
+        error: `Inward Qty (${line.inward_batch.pieces.length}) cannot exceed Ordered Qty (${line.ksb_ordered_qty}) for Item ${line.line_item_no}.`,
+      };
+    }
+  }
 
-  if (lineErr) {
-    return { ok: false, error: lineErr.message };
+  const { data: insertedLines, error: lineErr } = await supabase
+    .from("po_line_items")
+    .insert(lineRows)
+    .select("id");
+
+  if (lineErr || !insertedLines) {
+    return { ok: false, error: lineErr?.message ?? "Failed to create PO line items." };
+  }
+
+  try {
+    for (let i = 0; i < lines.length; i++) {
+      const inward = lines[i].inward_batch;
+      const lineId = insertedLines[i]?.id as string | undefined;
+      if (inward && lineId) {
+        await insertInwardBatchWithPieces(supabase, lineId, inward, actorId);
+      }
+    }
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
   }
 
   revalidateAllErpPaths();
+  revalidatePath(`/dashboard/orders/${po.id}`);
   return { ok: true, data: { id: po.id } };
 }
 
@@ -140,8 +368,10 @@ export async function addPoLineItemAction(
     return { ok: false, error: "Supabase not configured." };
   }
 
+  let actorId: string | null = null;
   try {
-    await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "STORE_DISPATCH"]);
+    const viewer = await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "STORE_DISPATCH"]);
+    actorId = viewer.userId;
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
@@ -156,6 +386,13 @@ export async function addPoLineItemAction(
   }
 
   const d = parsed.data;
+  if (d.inward_batch && d.inward_batch.pieces.length > d.ksb_ordered_qty) {
+    return {
+      ok: false,
+      error: `Inward Qty (${d.inward_batch.pieces.length}) cannot exceed Ordered Qty (${d.ksb_ordered_qty}).`,
+    };
+  }
+
   const supabase = await createSupabaseServerClient();
   if (!supabase) return { ok: false, error: "Supabase client unavailable." };
 
@@ -189,6 +426,14 @@ export async function addPoLineItemAction(
 
   if (error || !inserted) {
     return { ok: false, error: error?.message ?? "Failed to add PO component." };
+  }
+
+  if (d.inward_batch) {
+    try {
+      await insertInwardBatchWithPieces(supabase, inserted.id, d.inward_batch, actorId);
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
   }
 
   revalidateAllErpPaths();
@@ -267,8 +512,10 @@ export async function updatePurchaseOrderAction(
     return { ok: false, error: "Configure .env.local to update Purchase Orders." };
   }
 
+  let actorId: string | null = null;
   try {
-    await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "STORE_DISPATCH"]);
+    const viewer = await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "STORE_DISPATCH"]);
+    actorId = viewer.userId;
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
@@ -283,6 +530,16 @@ export async function updatePurchaseOrderAction(
   }
 
   const d = parsed.data;
+  if (d.inward_batches && d.inward_batches.length > 0) {
+    const totalBatchPieces = d.inward_batches.reduce((sum, b) => sum + b.pieces.length, 0);
+    if (totalBatchPieces > d.ksb_ordered_qty) {
+      return {
+        ok: false,
+        error: `Total inward pieces (${totalBatchPieces}) cannot exceed Ordered Qty (${d.ksb_ordered_qty}).`,
+      };
+    }
+  }
+
   const supabase = await createSupabaseServerClient();
   if (!supabase) return { ok: false, error: "Supabase client unavailable." };
 
@@ -338,7 +595,25 @@ export async function updatePurchaseOrderAction(
     return { ok: false, error: lineErr.message };
   }
 
+  if (d.inward_batches && d.inward_batches.length > 0) {
+    try {
+      for (const batchInput of d.inward_batches) {
+        if (batchInput.batch_id) {
+          await syncExistingInwardBatchWithPieces(supabase, d.po_line_item_id, {
+            ...batchInput,
+            batch_id: batchInput.batch_id,
+          });
+        } else {
+          await insertInwardBatchWithPieces(supabase, d.po_line_item_id, batchInput, actorId);
+        }
+      }
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
   revalidateAllErpPaths();
+  revalidatePath(`/dashboard/orders/${d.purchase_order_id}`);
   return { ok: true, data: { id: d.purchase_order_id } };
 }
 
@@ -370,48 +645,83 @@ export async function logInwardBatchAction(
   const supabase = await createSupabaseServerClient();
   if (!supabase) return { ok: false, error: "Supabase client unavailable." };
 
-  const { data: batch, error: batchErr } = await supabase
-    .from("inward_batches")
-    .insert({
-      po_line_item_id: d.po_line_item_id,
-      inward_challan_no: d.inward_challan_no || null,
-      inward_challan_date: d.inward_challan_date || null,
-      received_date: d.received_date,
-      received_qty: d.pieces.length,
-      ksb_batch_ref: d.ksb_batch_ref || null,
-      jsons_dc_no: d.jsons_dc_no || null,
-      jsons_dc_date: d.jsons_dc_date || null,
-      goods_value_inr: d.goods_value_inr ?? null,
-      nature_of_processing: d.nature_of_processing || null,
-      expected_duration_days: d.expected_duration_days ?? 365,
-      register_meta: d.register_meta ?? {},
-      entered_by: actorId,
-    })
-    .select("id")
+  try {
+    const batchId = await insertInwardBatchWithPieces(supabase, d.po_line_item_id, d, actorId);
+    revalidateAllErpPaths();
+    return { ok: true, data: { id: batchId } };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
+
+export async function updateInwardBatchAction(
+  payload: unknown
+): Promise<ActionResult<{ id: string }>> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: "Supabase not configured." };
+  }
+
+  let actorId: string | null = null;
+  try {
+    const viewer = await requireAuthorizedStaff(["ADMIN", "SUPERVISOR", "STORE_DISPATCH"]);
+    actorId = viewer.userId;
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+
+  const parsed = inwardBatchUpdateSchema.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: "Please fix highlighted Inward Batch fields.",
+      fieldErrors: parsed.error.flatten().fieldErrors,
+    };
+  }
+
+  const d = parsed.data;
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { ok: false, error: "Supabase client unavailable." };
+
+  const { data: poLine, error: lineErr } = await supabase
+    .from("po_line_items")
+    .select("id, purchase_order_id, ksb_ordered_qty")
+    .eq("id", d.po_line_item_id)
     .single();
 
-  if (batchErr || !batch) {
-    return { ok: false, error: batchErr?.message ?? "Failed to create inward batch." };
+  if (lineErr || !poLine) {
+    return { ok: false, error: lineErr?.message ?? "PO line item not found." };
   }
 
-  const piecesPayload = d.pieces.map((p) => ({
-    inward_batch_id: batch.id,
-    po_line_item_id: d.po_line_item_id,
-    jai_serial_no: p.jai_serial_no,
-    heat_no: p.heat_no,
-    po_piece_ref: p.po_piece_ref || null,
-    jsons_po_seq_ref: p.jsons_po_seq_ref || null,
-    current_status: p.incoming_crack ? "CRACK_REJECTED" : "RECEIVED",
-    incoming_crack_note: p.incoming_crack_note || null,
-  }));
+  const { data: otherPieces } = await supabase
+    .from("casting_pieces")
+    .select("id, inward_batch_id")
+    .eq("po_line_item_id", d.po_line_item_id);
 
-  const { error: pieceErr } = await supabase.from("casting_pieces").insert(piecesPayload);
-  if (pieceErr) {
-    return { ok: false, error: pieceErr.message };
+  const otherCount = (otherPieces ?? []).filter(
+    (p) => !d.batch_id || p.inward_batch_id !== d.batch_id
+  ).length;
+  if (otherCount + d.pieces.length > Number(poLine.ksb_ordered_qty ?? 0)) {
+    return {
+      ok: false,
+      error: `Total inward pieces (${otherCount + d.pieces.length}) cannot exceed Ordered Qty (${poLine.ksb_ordered_qty}).`,
+    };
   }
 
-  revalidateAllErpPaths();
-  return { ok: true, data: { id: batch.id } };
+  try {
+    const batchId = d.batch_id
+      ? (await syncExistingInwardBatchWithPieces(supabase, d.po_line_item_id, {
+          ...d,
+          batch_id: d.batch_id,
+        }),
+        d.batch_id)
+      : await insertInwardBatchWithPieces(supabase, d.po_line_item_id, d, actorId);
+
+    revalidateAllErpPaths();
+    revalidatePath(`/dashboard/orders/${poLine.purchase_order_id}`);
+    return { ok: true, data: { id: batchId } };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
 }
 
 export async function updatePieceStatusAction(

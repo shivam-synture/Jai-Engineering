@@ -298,14 +298,14 @@ export function DeletedWorkersBackupPanel({
       {/* BACKUP RECORDS & SLIPS MODAL */}
       {historyWorker && (
         <div
-          className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-hidden"
           onClick={() => setHistoryWorker(null)}
         >
           <div
-            className="w-full max-w-5xl rounded-xl bg-white p-5 shadow-xl space-y-5 my-6 text-xs"
+            className="w-full max-w-5xl rounded-xl bg-white shadow-xl flex flex-col max-h-[90vh] overflow-hidden text-xs"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 shrink-0">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">
                   Archived Worker Records &amp; Salary Slips — {historyWorker.full_name} (
@@ -334,6 +334,7 @@ export function DeletedWorkersBackupPanel({
               </div>
             </div>
 
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
             {historyLoading ? (
               <div className="py-12 flex items-center justify-center gap-2 text-slate-500">
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -492,6 +493,7 @@ export function DeletedWorkersBackupPanel({
                 </div>
               </div>
             ) : null}
+            </div>
           </div>
         </div>
       )}
@@ -499,11 +501,11 @@ export function DeletedWorkersBackupPanel({
       {/* RESTORE WORKER CONFIRMATION MODAL */}
       {restoringWorker && (
         <div
-          className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-center justify-center"
+          className="fixed inset-0 z-50 overflow-hidden bg-slate-900/50 p-4 flex items-center justify-center"
           onClick={() => !isPending && setRestoringWorker(null)}
         >
           <div
-            className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-4 text-xs"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-white p-5 shadow-xl space-y-4 text-xs"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">

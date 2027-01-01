@@ -258,14 +258,14 @@ export function CommonInwardRegisterModal({
 
   return (
     <div
-      className="print-modal-wrapper fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center"
+      className="print-modal-wrapper fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-hidden"
       onClick={onClose}
     >
       <div
-        className="no-print w-full max-w-[96vw] rounded-xl bg-white p-5 shadow-xl space-y-4 my-4 text-xs"
+        className="no-print w-full max-w-[96vw] rounded-xl bg-white shadow-xl flex flex-col max-h-[92vh] overflow-hidden text-xs"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="h-9 w-9 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
               <FileSpreadsheet className="h-5 w-5" />
@@ -307,6 +307,7 @@ export function CommonInwardRegisterModal({
             </button>
           </div>
         </div>
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
 
         {/* Filters */}
         <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 flex flex-wrap items-end gap-3">
@@ -445,6 +446,7 @@ export function CommonInwardRegisterModal({
             {renderRegisterTable(false)}
           </div>
         )}
+        </div>
       </div>
 
       {/* Print Frame (Landscape A4 with only active non-empty columns) */}

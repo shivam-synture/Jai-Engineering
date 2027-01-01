@@ -95,6 +95,22 @@ export interface PoLineDetailRow {
   } | null;
 }
 
+export interface InwardBatchDetailRow {
+  id: string;
+  po_line_item_id: string;
+  inward_challan_no: string | null;
+  inward_challan_date: string | null;
+  received_date: string;
+  received_qty: number;
+  ksb_batch_ref: string | null;
+  jsons_dc_no: string | null;
+  jsons_dc_date: string | null;
+  goods_value_inr: number | null;
+  nature_of_processing: string | null;
+  expected_duration_days: number | null;
+  register_meta: Record<string, string | null | undefined> | null;
+}
+
 export interface InstrumentRow {
   id: string;
   ident_no: string;
@@ -373,6 +389,7 @@ export async function getOperationalSummary() {
       poBalances: [] as PoBalanceRow[],
       poLineDetails: [] as PoLineDetailRow[],
       instruments: [] as InstrumentRow[],
+      inwardBatches: [] as InwardBatchDetailRow[],
       pieces: [] as CastingPieceRow[],
       counts: {
         customers: 5,
@@ -392,6 +409,7 @@ export async function getOperationalSummary() {
       poBalances: [] as PoBalanceRow[],
       poLineDetails: [] as PoLineDetailRow[],
       instruments: [] as InstrumentRow[],
+      inwardBatches: [] as InwardBatchDetailRow[],
       pieces: [] as CastingPieceRow[],
       counts: {
         customers: 0,
@@ -410,6 +428,7 @@ export async function getOperationalSummary() {
     { data: balances },
     { data: poLineDetails },
     { data: instruments },
+    { data: inwardBatches },
     { data: pieces },
   ] = await Promise.all([
     supabase.from("customers").select("*", { count: "exact", head: true }).eq("is_active", true),
@@ -442,6 +461,14 @@ export async function getOperationalSummary() {
       .limit(120),
     supabase.from("instruments").select("*").order("ident_no", { ascending: true }).limit(60),
     supabase
+      .from("inward_batches")
+      .select(
+        "id, po_line_item_id, inward_challan_no, inward_challan_date, received_date, received_qty, ksb_batch_ref, jsons_dc_no, jsons_dc_date, goods_value_inr, nature_of_processing, expected_duration_days, register_meta"
+      )
+      .order("received_date", { ascending: true })
+      .order("created_at", { ascending: true })
+      .limit(200),
+    supabase
       .from("casting_pieces")
       .select(
         `
@@ -456,7 +483,7 @@ export async function getOperationalSummary() {
       `
       )
       .order("created_at", { ascending: false })
-      .limit(200),
+      .limit(400),
   ]);
 
   const details = (poLineDetails ?? []) as unknown as PoLineDetailRow[];
@@ -475,6 +502,7 @@ export async function getOperationalSummary() {
     poBalances: rows,
     poLineDetails: details,
     instruments: (instruments ?? []) as InstrumentRow[],
+    inwardBatches: (inwardBatches ?? []) as unknown as InwardBatchDetailRow[],
     pieces: (pieces ?? []) as unknown as CastingPieceRow[],
     counts: {
       customers: custCount ?? 0,
@@ -613,6 +641,27 @@ export async function listComponentParamsByIds(
     .from("component_inspection_params")
     .select("id, component_id, seq_no, param_name, instrument_code, nominal_value, spec_text, feature_group")
     .in("component_id", unique)
+    .order("seq_no", { ascending: true });
+
+  const map: Record<string, ComponentParamRow[]> = {};
+  for (const row of (data ?? []) as ComponentParamRow[]) {
+    if (!map[row.component_id]) map[row.component_id] = [];
+    map[row.component_id].push(row);
+  }
+  return map;
+}
+
+export async function listRegisterParamHints(): Promise<Record<string, ComponentParamRow[]>> {
+  if (!isSupabaseConfigured()) return {};
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return {};
+
+  const { data } = await supabase
+    .from("component_inspection_params")
+    .select("id, component_id, seq_no, param_name, instrument_code, nominal_value, spec_text, feature_group")
+    .or(
+      "param_name.ilike.%wear%ring%,param_name.ilike.%throttl%,param_name.ilike.%no%holes%,param_name.ilike.%bore%dia%,param_name.ilike.%taper%,param_name.ilike.%drill%dist%"
+    )
     .order("seq_no", { ascending: true });
 
   const map: Record<string, ComponentParamRow[]> = {};
@@ -847,9 +896,12 @@ export async function getPurchaseOrderWorkspace(poId: string) {
           supabase.from("v_po_dual_balance").select("*").in("po_line_item_id", lineIds),
           supabase
             .from("inward_batches")
-            .select("*")
+            .select(
+              "id, po_line_item_id, inward_challan_no, inward_challan_date, received_date, received_qty, ksb_batch_ref, jsons_dc_no, jsons_dc_date, goods_value_inr, nature_of_processing, expected_duration_days, register_meta"
+            )
             .in("po_line_item_id", lineIds)
-            .order("received_date", { ascending: false }),
+            .order("received_date", { ascending: true })
+            .order("created_at", { ascending: true }),
           supabase
             .from("casting_pieces")
             .select(
@@ -971,16 +1023,7 @@ export async function getPurchaseOrderWorkspace(poId: string) {
       } | null;
     })[],
     balancesByLine,
-    inwardBatches: (inwardBatches ?? []) as {
-      id: string;
-      po_line_item_id: string;
-      inward_challan_no: string | null;
-      inward_challan_date: string | null;
-      received_date: string;
-      received_qty: number;
-      ksb_batch_ref: string | null;
-      jsons_dc_no: string | null;
-    }[],
+    inwardBatches: (inwardBatches ?? []) as unknown as InwardBatchDetailRow[],
     pieces: (pieces ?? []) as unknown as CastingPieceRow[],
     instruments: (instruments ?? []) as InstrumentRow[],
     reports: poReports,
