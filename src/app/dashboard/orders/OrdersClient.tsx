@@ -12,17 +12,23 @@ import {
 import type {
   CastingPieceRow,
   ComponentParamRow,
+  InwardBatchDetailRow,
   PoBalanceRow,
   PoLineDetailRow,
 } from "@/lib/dal/operations";
 import type { ComponentRecord, Customer, ProcurementFlowType } from "@/types/erp";
 import { ProcessTrackBar, type CustomerTrack } from "@/components/ProcessTrackBar";
 import { ComponentCombobox } from "@/components/ComponentCombobox";
+import { buildInitialRegisterMeta } from "@/components/InwardRegisterFields";
 import {
-  buildInitialRegisterMeta,
-  InwardRegisterFields,
-  type InwardRegisterMeta,
-} from "@/components/InwardRegisterFields";
+  buildDefaultInwardBatchDraft,
+  buildEditableInwardBatchDraft,
+  generatePieceDrafts,
+  InlineInwardSection,
+  toInwardBatchPayload,
+  toInwardBatchUpdatePayload,
+  type InwardBatchDraft,
+} from "@/components/InlineInwardSection";
 import { CommonInwardRegisterModal } from "@/components/CommonInwardRegisterModal";
 import {
   ArrowRight,
@@ -55,15 +61,7 @@ interface PoLineDraft {
   jsons_po_seq_no: string;
   draw_ref_no: string;
   flange_standard_override: string;
-}
-
-interface PieceDraft {
-  jai_serial_no: string;
-  heat_no: string;
-  po_piece_ref: string;
-  jsons_po_seq_ref: string;
-  incoming_crack: boolean;
-  incoming_crack_note: string;
+  inward: InwardBatchDraft;
 }
 
 const STATUS_STYLE: Record<string, string> = {
@@ -81,6 +79,7 @@ const STATUS_STYLE: Record<string, string> = {
 export function OrdersClient({
   rows,
   poLineDetails,
+  inwardBatches = [],
   pieces,
   customers,
   components,
@@ -89,6 +88,7 @@ export function OrdersClient({
 }: {
   rows: PoBalanceRow[];
   poLineDetails: PoLineDetailRow[];
+  inwardBatches?: InwardBatchDetailRow[];
   pieces: CastingPieceRow[];
   customers: Customer[];
   components: ComponentRecord[];
@@ -115,10 +115,12 @@ export function OrdersClient({
   const [err, setErr] = useState<string | null>(null);
   const [inwardErr, setInwardErr] = useState<string | null>(null);
 
+  const defaultCustomerId = customers[1]?.id ?? customers[0]?.id ?? "";
+
   const [form, setForm] = useState({
     flow_type: "DIRECT" as ProcurementFlowType,
-    customer_id: customers[1]?.id ?? customers[0]?.id ?? "",
-    end_oem_id: customers[1]?.id ?? customers[0]?.id ?? "",
+    customer_id: defaultCustomerId,
+    end_oem_id: defaultCustomerId,
     ksb_po_no: "",
     ksb_po_date: "",
     foundry_po_ref: "",
@@ -129,67 +131,154 @@ export function OrdersClient({
     line_item_no: "00010",
     component_id: components[0]?.id ?? "",
     variant_id: components[0]?.variants?.[0]?.id ?? "",
-    ksb_ordered_qty: "9",
+    ksb_ordered_qty: "1",
     unit_rate_inr: "4285",
     ksb_required_month: "",
     delivery_date: "",
     production_order_no: "",
     raw_material_code: "",
-    inspection_info: "QN1270137/CL3",
+    inspection_info: "",
     flange_drg_no: "",
-    hydro_plan_ref: "QN 10439 & IT 02176 C REV. 4",
+    hydro_plan_ref: "",
     material_wt_kg: "",
     product_code: "",
     jsons_po_seq_no: "",
     draw_ref_no: "",
     ksb_despatch_month: "",
     flange_confirmed: true,
-    flange_standard_override: "ASME B16.5 CL 150 RF",
+    flange_standard_override: "",
     remarks: "",
   });
 
-  const makeDefaultLineDraft = (idx = 0): PoLineDraft => {
+  function resolveRegisterMetaForLine({
+    customerId,
+    endOemId,
+    poNo,
+    poDate,
+    componentId,
+    variantId,
+    rate,
+    rawCode,
+    deliveryDate,
+    despatchMonth,
+    flangeOverride,
+    remarks,
+  }: {
+    customerId: string;
+    endOemId: string;
+    poNo: string;
+    poDate: string;
+    componentId: string;
+    variantId: string;
+    rate: string | number;
+    rawCode: string;
+    deliveryDate: string;
+    despatchMonth?: string;
+    flangeOverride?: string;
+    remarks?: string;
+  }) {
+    const comp = components.find((c) => c.id === componentId);
+    const variant = comp?.variants?.find((v) => v.id === variantId) ?? comp?.variants?.[0];
+    const cust = customers.find((c) => c.id === customerId);
+    const oem = customers.find((c) => c.id === endOemId);
+    return buildInitialRegisterMeta({
+      company: cust?.short_name ?? cust?.company_name,
+      plant: oem?.short_name ?? oem?.company_name,
+      rawCode: rawCode || variant?.raw_code,
+      poNo,
+      poDate,
+      description: comp?.name,
+      size: comp?.size_label,
+      despatchMonth,
+      flangeDetails: flangeOverride ?? variant?.flange_standard,
+      drawingNo: comp?.base_drawing_no,
+      drawingRev: comp?.drawing_rev,
+      subMachiningDrg: comp?.execution_drawing_no,
+      executionFormulaNote: comp?.execution_formula_note,
+      connectionDrilling: comp?.connection_drilling_opts,
+      inCode: variant?.in_code,
+      material: variant?.material_grade,
+      taperSize: comp?.stage_taper_spec,
+      noOfHoles: comp?.stage_drill_holes,
+      drillDist: comp?.stage_drill_dist_mm,
+      qualityClass: variant?.quality_class ?? comp?.default_quality_class,
+      rate: Number(rate || variant?.job_work_rate_inr || 0),
+      requiresWr: comp?.requires_wr,
+      wrSize: comp?.wr_size_spec,
+      wrInCode: comp?.wr_in_code,
+      requiresThrottle: comp?.requires_throttle,
+      throttleSpec: comp?.throttle_spec,
+      throttleInCode: comp?.throttle_in_code,
+      hgNoOfHoles: comp?.hg_no_of_holes,
+      hgBoreDia: comp?.hg_bore_dia,
+      deliveryDate,
+      params: componentId ? paramsByComponent[componentId] : [],
+      remark: remarks,
+    });
+  }
+
+  const makeDefaultLineDraft = (
+    idx = 0,
+    hdr?: {
+      customerId?: string;
+      endOemId?: string;
+      poNo?: string;
+      poDate?: string;
+      remarks?: string;
+    }
+  ): PoLineDraft => {
     const comp = components[0];
     const variant = comp?.variants?.[0];
+    const rateStr = String(variant?.job_work_rate_inr ?? 4285);
+    const rawStr = variant?.raw_code ?? "";
+    const flangeStr = variant?.flange_standard ?? "";
+    const cid = hdr?.customerId ?? defaultCustomerId;
+    const oid = hdr?.endOemId ?? defaultCustomerId;
+    const poNo = hdr?.poNo ?? "";
+    const poDate = hdr?.poDate ?? "";
+    const meta = resolveRegisterMetaForLine({
+      customerId: cid,
+      endOemId: oid,
+      poNo,
+      poDate,
+      componentId: comp?.id ?? "",
+      variantId: variant?.id ?? "",
+      rate: rateStr,
+      rawCode: rawStr,
+      deliveryDate: "",
+      flangeOverride: flangeStr,
+      remarks: hdr?.remarks ?? "",
+    });
     return {
       line_item_no: idx === 0 ? "0000" : String(idx * 10).padStart(4, "0"),
       component_id: comp?.id ?? "",
       variant_id: variant?.id ?? "",
-      ksb_ordered_qty: "0",
-      unit_rate_inr: String(variant?.job_work_rate_inr ?? 4285),
+      ksb_ordered_qty: "1",
+      unit_rate_inr: rateStr,
       delivery_date: "",
       production_order_no: "",
-      raw_material_code: variant?.raw_code ?? "",
-      inspection_info: "QN1270137/CL3",
+      raw_material_code: rawStr,
+      inspection_info: "",
       flange_drg_no: "",
-      hydro_plan_ref: comp?.hydro_test_plan ?? "QN 10439 & IT 02176 C REV. 4",
+      hydro_plan_ref: comp?.hydro_test_plan ?? "",
       material_wt_kg: "",
       product_code: "",
       jsons_po_seq_no: "",
       draw_ref_no: "",
-      flange_standard_override: variant?.flange_standard ?? "ASME B16.5 CL 150 RF",
+      flange_standard_override: flangeStr,
+      inward: buildDefaultInwardBatchDraft({
+        qty: 1,
+        poNo,
+        enabled: true,
+        registerMeta: meta,
+      }),
     };
   };
 
   const [poLinesDraft, setPoLinesDraft] = useState<PoLineDraft[]>(() => [makeDefaultLineDraft(0)]);
-
-  const [inwardForm, setInwardForm] = useState({
-    inward_challan_no: "",
-    inward_challan_date: new Date().toISOString().slice(0, 10),
-    received_date: new Date().toISOString().slice(0, 10),
-    ksb_batch_ref: "",
-    jsons_dc_no: "",
-    jsons_dc_date: new Date().toISOString().slice(0, 10),
-    goods_value_inr: "",
-    nature_of_processing: "FINISH MACHINING (AFTER PROOF M/CING)",
-    expected_duration_days: "365",
-    start_sr_no: "",
-    qty: 4,
-    default_heat: "12K26",
-  });
-  const [pieceDrafts, setPieceDrafts] = useState<PieceDraft[]>([]);
-  const [registerMeta, setRegisterMeta] = useState<InwardRegisterMeta>(() =>
-    buildInitialRegisterMeta({})
+  const [editInwardBatches, setEditInwardBatches] = useState<InwardBatchDraft[]>([]);
+  const [inwardModalDraft, setInwardModalDraft] = useState<InwardBatchDraft>(() =>
+    buildDefaultInwardBatchDraft({ qty: 1 })
   );
 
   const filtered = rows.filter((r) => {
@@ -198,31 +287,40 @@ export function OrdersClient({
     return true;
   });
 
-  function buildPieceDrafts(
-    poNo: string,
-    qty: number,
-    startSr: string,
-    defaultHeat: string,
-    existingCount: number,
-    jsonsDcPrefix?: string
-  ) {
-    const digits = startSr.replace(/\D/g, "");
-    const hasStart = digits.length > 0;
-    const startNum = hasStart ? parseInt(digits, 10) : 0;
-    const padLen = Math.max(3, digits.length);
-    const list: PieceDraft[] = [];
-    for (let i = 0; i < Math.max(1, Math.min(1000, qty)); i++) {
-      const sr = hasStart ? String(startNum + i).padStart(padLen, "0") : "";
-      list.push({
-        jai_serial_no: sr,
-        heat_no: defaultHeat,
-        po_piece_ref: `${poNo}/${existingCount + i + 1}`,
-        jsons_po_seq_ref: jsonsDcPrefix ? `${jsonsDcPrefix}/${10 + i}` : "",
-        incoming_crack: false,
-        incoming_crack_note: "",
-      });
-    }
-    setPieceDrafts(list);
+  function syncCreateHeaderToLines(nextHeader: {
+    customer_id: string;
+    end_oem_id: string;
+    ksb_po_no: string;
+    ksb_po_date: string;
+    remarks: string;
+  }) {
+    const cust = customers.find((c) => c.id === nextHeader.customer_id);
+    const oem = customers.find((c) => c.id === nextHeader.end_oem_id);
+    const company = cust?.short_name ?? cust?.company_name ?? "";
+    const plant = oem?.short_name ?? oem?.company_name ?? "";
+    const poNo = nextHeader.ksb_po_no;
+    const prefix = poNo.trim() || "PO";
+
+    setPoLinesDraft((prev) =>
+      prev.map((ln) => ({
+        ...ln,
+        inward: {
+          ...ln.inward,
+          register_meta: {
+            ...ln.inward.register_meta,
+            company,
+            plant,
+            po_no: poNo,
+            po_date: nextHeader.ksb_po_date,
+            remark: ln.inward.register_meta.remark || nextHeader.remarks,
+          },
+          pieces: ln.inward.pieces.map((p, idx) => ({
+            ...p,
+            po_piece_ref: `${prefix}/${idx + 1}`,
+          })),
+        },
+      }))
+    );
   }
 
   function openInwardModal(row: PoBalanceRow) {
@@ -237,94 +335,102 @@ export function OrdersClient({
     const comp = detail?.component ?? catalogComp;
     setInwardTarget(row);
     setInwardErr(null);
-    setInwardForm((prev) => ({
-      ...prev,
-      qty: defaultQty,
-      start_sr_no: "",
-    }));
-    setRegisterMeta(
-      buildInitialRegisterMeta({
-        company: row.customer_name,
-        plant: row.end_oem_name,
-        rawCode: detail?.raw_material_code ?? detail?.variant?.raw_code,
+    const meta = buildInitialRegisterMeta({
+      company: row.customer_name,
+      plant: row.end_oem_name,
+      rawCode: detail?.raw_material_code ?? detail?.variant?.raw_code,
+      poNo: row.ksb_po_no,
+      poDate: detail?.purchase_order?.ksb_po_date,
+      description: row.component_name,
+      size: row.size_label,
+      despatchMonth: detail?.ksb_despatch_month ?? row.ksb_required_month,
+      flangeDetails:
+        detail?.flange_standard_override ??
+        detail?.variant?.flange_standard ??
+        row.flange_standard,
+      drawingNo: row.base_drawing_no,
+      drawingRev: comp?.drawing_rev,
+      subMachiningDrg: comp?.execution_drawing_no,
+      executionFormulaNote: comp?.execution_formula_note,
+      connectionDrilling: comp?.connection_drilling_opts,
+      inCode: row.in_code ?? detail?.variant?.in_code,
+      material: row.material_grade ?? detail?.variant?.material_grade,
+      taperSize: comp?.stage_taper_spec,
+      noOfHoles: comp?.stage_drill_holes,
+      drillDist: comp?.stage_drill_dist_mm,
+      qualityClass: detail?.variant?.quality_class ?? comp?.default_quality_class,
+      rate: row.unit_rate_inr,
+      priority: detail?.purchase_order?.priority,
+      requiresWr: comp?.requires_wr,
+      wrSize: comp?.wr_size_spec,
+      wrInCode: comp?.wr_in_code,
+      requiresThrottle: comp?.requires_throttle,
+      throttleSpec: comp?.throttle_spec,
+      throttleInCode: comp?.throttle_in_code,
+      hgNoOfHoles: comp?.hg_no_of_holes,
+      hgBoreDia: comp?.hg_bore_dia,
+      deliveryDate: detail?.delivery_date,
+      params: detail?.component_id ? paramsByComponent[detail.component_id] : [],
+      remark: detail?.remarks ?? detail?.purchase_order?.remarks,
+    });
+    setInwardModalDraft(
+      buildDefaultInwardBatchDraft({
+        qty: defaultQty,
         poNo: row.ksb_po_no,
-        poDate: detail?.purchase_order?.ksb_po_date,
-        description: row.component_name,
-        size: row.size_label,
-        despatchMonth: detail?.ksb_despatch_month ?? row.ksb_required_month,
-        flangeDetails:
-          row.flange_standard ?? detail?.flange_standard_override ?? detail?.variant?.flange_standard,
-        drawingNo: row.base_drawing_no,
-        drawingRev: comp?.drawing_rev,
-        subMachiningDrg: comp?.execution_drawing_no,
-        connectionDrilling: comp?.connection_drilling_opts,
-        inCode: row.in_code ?? detail?.variant?.in_code,
-        material: row.material_grade ?? detail?.variant?.material_grade,
-        taperSize: comp?.stage_taper_spec,
-        noOfHoles: comp?.stage_drill_holes,
-        drillDist: comp?.stage_drill_dist_mm,
-        qualityClass: detail?.variant?.quality_class ?? comp?.default_quality_class,
-        rate: row.unit_rate_inr,
-        priority: detail?.purchase_order?.priority,
-        requiresWr: comp?.requires_wr,
-        wrSize: comp?.wr_size_spec,
-        wrInCode: comp?.wr_in_code,
-        requiresThrottle: comp?.requires_throttle,
-        throttleSpec: comp?.throttle_spec,
-        throttleInCode: comp?.throttle_in_code,
-        hgNoOfHoles: comp?.hg_no_of_holes,
-        hgBoreDia: comp?.hg_bore_dia,
-        deliveryDate: detail?.delivery_date,
-        params: detail?.component_id ? paramsByComponent[detail.component_id] : [],
-        remark: detail?.remarks ?? detail?.purchase_order?.remarks,
+        existingCount: existingPieces.length,
+        registerMeta: meta,
       })
-    );
-    buildPieceDrafts(
-      row.ksb_po_no,
-      defaultQty,
-      "",
-      inwardForm.default_heat,
-      existingPieces.length,
-      row.flow_type === "FOUNDRY_MEDIATED" ? inwardForm.jsons_dc_no : undefined
     );
   }
 
   function openNewPoModal() {
     setEditingPo(null);
+    setConfirmDeletePo(false);
     setErr(null);
-    setForm({
-      flow_type: track === "JSONS" ? "FOUNDRY_MEDIATED" : "DIRECT",
-      customer_id: customers[1]?.id ?? customers[0]?.id ?? "",
-      end_oem_id: customers[1]?.id ?? customers[0]?.id ?? "",
+    const defaultCustomer = customers[1]?.id ?? customers[0]?.id ?? "";
+    const initHeader = {
+      flow_type: (track === "JSONS" ? "FOUNDRY_MEDIATED" : "DIRECT") as ProcurementFlowType,
+      customer_id: defaultCustomer,
+      end_oem_id: defaultCustomer,
       ksb_po_no: "",
-      ksb_po_date: "",
+      ksb_po_date: new Date().toISOString().slice(0, 10),
       foundry_po_ref: "",
       payment_terms: "I01 within 7 days Due net",
       delivery_terms: "Z02 FREE DELIVERY AT KSB",
       buyer_contact_name: "Abhijeet Shinde",
-      priority: "NORMAL",
+      priority: "NORMAL" as const,
       line_item_no: "0000",
       component_id: components[0]?.id ?? "",
       variant_id: components[0]?.variants?.[0]?.id ?? "",
-      ksb_ordered_qty: "0",
+      ksb_ordered_qty: "1",
       unit_rate_inr: "4285",
       ksb_required_month: "",
       delivery_date: "",
       production_order_no: "",
       raw_material_code: "",
-      inspection_info: "QN1270137/CL3",
+      inspection_info: "",
       flange_drg_no: "",
-      hydro_plan_ref: "QN 10439 & IT 02176 C REV. 4",
+      hydro_plan_ref: "",
       material_wt_kg: "",
       product_code: "",
       jsons_po_seq_no: "",
       draw_ref_no: "",
       ksb_despatch_month: "",
       flange_confirmed: true,
-      flange_standard_override: "ASME B16.5 CL 150 RF",
+      flange_standard_override: "",
       remarks: "",
-    });
-    setPoLinesDraft([makeDefaultLineDraft(0)]);
+    };
+    setForm(initHeader);
+    setPoLinesDraft([
+      makeDefaultLineDraft(0, {
+        customerId: initHeader.customer_id,
+        endOemId: initHeader.end_oem_id,
+        poNo: initHeader.ksb_po_no,
+        poDate: initHeader.ksb_po_date,
+        remarks: initHeader.remarks,
+      }),
+    ]);
+    setEditInwardBatches([]);
     setModalOpen(true);
   }
 
@@ -339,6 +445,7 @@ export function OrdersClient({
       poLineItemId: detail.id,
       purchaseOrderId: detail.purchase_order_id,
     });
+    setConfirmDeletePo(false);
     setErr(null);
     setForm({
       flow_type: po.flow_type,
@@ -372,6 +479,34 @@ export function OrdersClient({
       flange_standard_override: detail.flange_standard_override ?? "",
       remarks: detail.remarks ?? po.remarks ?? "",
     });
+
+    const lineBatches = inwardBatches.filter((b) => b.po_line_item_id === detail.id);
+    const linePieces = pieces.filter((p) => p.po_line_item_id === detail.id);
+    const fallbackMeta = resolveRegisterMetaForLine({
+      customerId: po.customer_id,
+      endOemId: po.end_oem_id,
+      poNo: po.ksb_po_no,
+      poDate: po.ksb_po_date ?? "",
+      componentId: detail.component_id,
+      variantId: detail.variant_id ?? "",
+      rate: detail.unit_rate_inr,
+      rawCode: detail.raw_material_code ?? "",
+      deliveryDate: detail.delivery_date ?? "",
+      despatchMonth: detail.ksb_despatch_month ?? detail.ksb_required_month ?? "",
+      flangeOverride: detail.flange_standard_override ?? undefined,
+      remarks: detail.remarks ?? po.remarks ?? "",
+    });
+
+    setEditInwardBatches(
+      lineBatches.map((batch) =>
+        buildEditableInwardBatchDraft({
+          batch,
+          pieces: linePieces.filter((p) => p.inward_batch_id === batch.id),
+          fallbackMeta,
+          poNo: po.ksb_po_no,
+        })
+      )
+    );
     setModalOpen(true);
   }
 
@@ -402,6 +537,9 @@ export function OrdersClient({
           material_wt_kg: form.material_wt_kg ? Number(form.material_wt_kg) : null,
           purchase_order_id: editingPo.purchaseOrderId,
           po_line_item_id: editingPo.poLineItemId,
+          inward_batches: editInwardBatches
+            .filter((b) => b.enabled)
+            .map((b) => toInwardBatchUpdatePayload(b, form.flow_type)),
         };
         const res = await updatePurchaseOrderAction(payload);
         if (!res.ok) {
@@ -426,6 +564,9 @@ export function OrdersClient({
             ...ln,
             material_wt_kg: ln.material_wt_kg ? Number(ln.material_wt_kg) : null,
             flange_confirmed: true,
+            inward_batch: ln.inward.enabled
+              ? toInwardBatchPayload(ln.inward, form.flow_type)
+              : null,
           })),
         };
         const res = await createPurchaseOrderAction(payload);
@@ -447,9 +588,9 @@ export function OrdersClient({
       0,
       Number(inwardTarget.ksb_ordered_qty ?? 0) - Number(inwardTarget.qty_received_total ?? 0)
     );
-    if (pending <= 0 || pieceDrafts.length > pending) {
+    if (pending <= 0 || inwardModalDraft.pieces.length > pending) {
       setInwardErr(
-        `Cannot log ${pieceDrafts.length} piece(s): only ${pending} pending inward against Ordered ${inwardTarget.ksb_ordered_qty} (already Recd ${inwardTarget.qty_received_total}).`
+        `Cannot log ${inwardModalDraft.pieces.length} piece(s): only ${pending} pending inward against Ordered ${inwardTarget.ksb_ordered_qty} (already Recd ${inwardTarget.qty_received_total}).`
       );
       return;
     }
@@ -457,17 +598,7 @@ export function OrdersClient({
     startTransition(async () => {
       const res = await logInwardBatchAction({
         po_line_item_id: inwardTarget.po_line_item_id,
-        inward_challan_no: inwardForm.inward_challan_no,
-        inward_challan_date: inwardForm.inward_challan_date,
-        received_date: inwardForm.received_date,
-        ksb_batch_ref: inwardForm.ksb_batch_ref || null,
-        jsons_dc_no: inwardForm.jsons_dc_no || null,
-        jsons_dc_date: inwardForm.jsons_dc_date || null,
-        goods_value_inr: inwardForm.goods_value_inr ? Number(inwardForm.goods_value_inr) : null,
-        nature_of_processing: inwardForm.nature_of_processing || null,
-        expected_duration_days: Number(inwardForm.expected_duration_days) || 365,
-        register_meta: registerMeta,
-        pieces: pieceDrafts,
+        ...toInwardBatchPayload(inwardModalDraft, inwardTarget.flow_type),
       });
       if (!res.ok) {
         setInwardErr(res.error || "Failed to log inward batch");
@@ -520,7 +651,7 @@ export function OrdersClient({
               : "No Purchase Orders logged yet"}
           </div>
           <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
-            Click <strong>New Purchase Order</strong> to enter a KSB PO (e.g. 4508297874), then click <strong>+ Log Inward</strong> to serialize Job Sr. Nos. (e.g. 064–071) &amp; Heat Codes.
+            Click <strong>New Purchase Order</strong> to enter a KSB PO (e.g. 4508297874) and log inward castings, Job Sr. Nos. &amp; Heat Codes in a single activity.
           </p>
         </div>
       ) : (
@@ -617,37 +748,6 @@ export function OrdersClient({
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
-                          {(() => {
-                            const ordered = Number(r.ksb_ordered_qty ?? 0);
-                            const recd = Number(r.qty_received_total ?? 0);
-                            const pendingInward = Math.max(0, ordered - recd);
-                            if (ordered <= 0) {
-                              return (
-                                <span className="inline-flex items-center rounded bg-slate-100 border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600">
-                                  Ordered Qty: 0
-                                </span>
-                              );
-                            }
-                            if (pendingInward > 0) {
-                              return (
-                                <button
-                                  type="button"
-                                  onClick={() => openInwardModal(r)}
-                                  className="inline-flex items-center gap-1 rounded bg-blue-50 border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
-                                  title={`Pending Inward: ${pendingInward} of ${ordered}`}
-                                >
-                                  <PackagePlus className="h-3.5 w-3.5" />
-                                  Log Inward ({pendingInward})
-                                </button>
-                              );
-                            }
-                            return (
-                              <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-2 py-1 text-[11px] font-medium text-emerald-700">
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                All Recd ({recd}/{ordered})
-                              </span>
-                            );
-                          })()}
                           <button
                             type="button"
                             onClick={() =>
@@ -716,16 +816,16 @@ export function OrdersClient({
 
       {/* New / Edit Purchase Order Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-hidden">
           <form
             onSubmit={handleSavePO}
-            className="w-full max-w-4xl rounded-lg bg-white border border-slate-200 p-6 space-y-4 my-6"
+            className="w-full max-w-5xl rounded-xl bg-white border border-slate-200 shadow-xl flex flex-col max-h-[90vh] overflow-hidden"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 shrink-0">
               <h2 className="text-base font-bold text-slate-900">
                 {editingPo
-                  ? "Edit Purchase Order (KSB / Foundry Format)"
-                  : "Create Purchase Order (KSB / Foundry Format)"}
+                  ? "Edit Purchase Order & Log Inward (KSB / Foundry Format)"
+                  : "Create Purchase Order & Log Inward (KSB / Foundry Format)"}
               </h2>
               <button
                 type="button"
@@ -737,478 +837,743 @@ export function OrdersClient({
                 <X className="h-5 w-5 text-slate-500" />
               </button>
             </div>
-            {err && (
-              <div className="rounded bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
-                {err}
-              </div>
-            )}
+            <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+              {err && (
+                <div className="rounded bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
+                  {err}
+                </div>
+              )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Procurement Flow</label>
-                <select
-                  value={form.flow_type}
-                  onChange={(e) =>
-                    setForm((p) => ({ ...p, flow_type: e.target.value as ProcurementFlowType }))
-                  }
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                >
-                  <option value="DIRECT">DIRECT (KSB → Jai)</option>
-                  <option value="FOUNDRY_MEDIATED">FOUNDRY_MEDIATED (3-Party)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Billing Customer / Foundry
-                </label>
-                <select
-                  value={form.customer_id}
-                  onChange={(e) => setForm((p) => ({ ...p, customer_id: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                >
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.company_name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">End OEM Plant</label>
-                <select
-                  value={form.end_oem_id}
-                  onChange={(e) => setForm((p) => ({ ...p, end_oem_id: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                >
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.company_name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">PO Number *</label>
-                <input
-                  required
-                  value={form.ksb_po_no}
-                  onChange={(e) => setForm((p) => ({ ...p, ksb_po_no: e.target.value }))}
-                  placeholder="4508297874"
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">PO Date</label>
-                <input
-                  type="date"
-                  value={form.ksb_po_date}
-                  onChange={(e) => setForm((p) => ({ ...p, ksb_po_date: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">PO Delivery Date</label>
-                <input
-                  type="date"
-                  value={form.delivery_date}
-                  onChange={(e) => setForm((p) => ({ ...p, delivery_date: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-
-            </div>
-
-            {editingPo ? (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-2 border-t border-slate-200">
-                <div className="sm:col-span-2">
-                  <label className="block font-medium text-slate-700 mb-1">Component *</label>
-                  <ComponentCombobox
-                    components={components}
-                    value={form.component_id}
-                    onChange={(compId) => {
-                      const comp = components.find((c) => c.id === compId);
-                      setForm((p) => ({
-                        ...p,
-                        component_id: compId,
-                        variant_id: comp?.variants?.[0]?.id ?? "",
-                        raw_material_code: comp?.variants?.[0]?.raw_code ?? "",
-                      }));
-                    }}
-                  />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Procurement Flow</label>
+                  <select
+                    value={form.flow_type}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, flow_type: e.target.value as ProcurementFlowType }))
+                    }
+                    className="w-full rounded border border-slate-300 px-2.5 py-2"
+                  >
+                    <option value="DIRECT">DIRECT (KSB → Jai)</option>
+                    <option value="FOUNDRY_MEDIATED">FOUNDRY_MEDIATED (3-Party)</option>
+                  </select>
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Material / IN Variant</label>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Billing Customer / Foundry
+                  </label>
                   <select
-                    value={form.variant_id}
+                    value={form.customer_id}
                     onChange={(e) => {
-                      const v = selectedComp?.variants?.find((x) => x.id === e.target.value);
-                      setForm((p) => ({
-                        ...p,
-                        variant_id: e.target.value,
-                        raw_material_code: v?.raw_code ?? p.raw_material_code,
-                      }));
+                      const nextCustId = e.target.value;
+                      setForm((p) => ({ ...p, customer_id: nextCustId }));
+                      if (!editingPo) {
+                        syncCreateHeaderToLines({
+                          customer_id: nextCustId,
+                          end_oem_id: form.end_oem_id,
+                          ksb_po_no: form.ksb_po_no,
+                          ksb_po_date: form.ksb_po_date,
+                          remarks: form.remarks,
+                        });
+                      }
                     }}
                     className="w-full rounded border border-slate-300 px-2.5 py-2"
                   >
-                    {(selectedComp?.variants ?? []).map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.material_grade} · {v.in_code ?? "No IN"}
+                    {customers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.company_name}
                       </option>
                     ))}
                   </select>
                 </div>
-
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Item No.</label>
-                  <input
-                    value={form.line_item_no}
-                    onChange={(e) => setForm((p) => ({ ...p, line_item_no: e.target.value }))}
-                    placeholder="00010"
-                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                  />
+                  <label className="block font-medium text-slate-700 mb-1">End OEM Plant</label>
+                  <select
+                    value={form.end_oem_id}
+                    onChange={(e) => {
+                      const nextOemId = e.target.value;
+                      setForm((p) => ({ ...p, end_oem_id: nextOemId }));
+                      if (!editingPo) {
+                        syncCreateHeaderToLines({
+                          customer_id: form.customer_id,
+                          end_oem_id: nextOemId,
+                          ksb_po_no: form.ksb_po_no,
+                          ksb_po_date: form.ksb_po_date,
+                          remarks: form.remarks,
+                        });
+                      }
+                    }}
+                    className="w-full rounded border border-slate-300 px-2.5 py-2"
+                  >
+                    {customers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.company_name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Ordered Qty (PC) *</label>
+                  <label className="block font-medium text-slate-700 mb-1">PO Number *</label>
                   <input
                     required
-                    type="number"
-                    min={1}
-                    value={form.ksb_ordered_qty}
-                    onChange={(e) => setForm((p) => ({ ...p, ksb_ordered_qty: e.target.value }))}
+                    value={form.ksb_po_no}
+                    onChange={(e) => {
+                      const nextPoNo = e.target.value;
+                      setForm((p) => ({ ...p, ksb_po_no: nextPoNo }));
+                      if (!editingPo) {
+                        syncCreateHeaderToLines({
+                          customer_id: form.customer_id,
+                          end_oem_id: form.end_oem_id,
+                          ksb_po_no: nextPoNo,
+                          ksb_po_date: form.ksb_po_date,
+                          remarks: form.remarks,
+                        });
+                      }
+                    }}
+                    placeholder="4508297874"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">PO Date</label>
+                  <input
+                    type="date"
+                    value={form.ksb_po_date}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setForm((p) => ({ ...p, ksb_po_date: nextDate }));
+                      if (!editingPo) {
+                        syncCreateHeaderToLines({
+                          customer_id: form.customer_id,
+                          end_oem_id: form.end_oem_id,
+                          ksb_po_no: form.ksb_po_no,
+                          ksb_po_date: nextDate,
+                          remarks: form.remarks,
+                        });
+                      }
+                    }}
                     className="w-full rounded border border-slate-300 px-2.5 py-2"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Unit Rate (INR)</label>
+                  <label className="block font-medium text-slate-700 mb-1">PO Delivery Date</label>
                   <input
-                    type="number"
-                    step="0.01"
-                    value={form.unit_rate_inr}
-                    onChange={(e) => setForm((p) => ({ ...p, unit_rate_inr: e.target.value }))}
+                    type="date"
+                    value={form.delivery_date}
+                    onChange={(e) => setForm((p) => ({ ...p, delivery_date: e.target.value }))}
                     className="w-full rounded border border-slate-300 px-2.5 py-2"
                   />
                 </div>
 
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Production Order No.</label>
-                  <input
-                    value={form.production_order_no}
-                    onChange={(e) => setForm((p) => ({ ...p, production_order_no: e.target.value }))}
-                    placeholder="001210273338"
-                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Raw Material Code</label>
-                  <input
-                    value={form.raw_material_code}
-                    onChange={(e) => setForm((p) => ({ ...p, raw_material_code: e.target.value }))}
-                    placeholder="IN070618"
-                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Flange Drg No.</label>
-                  <input
-                    value={form.flange_drg_no}
-                    onChange={(e) => setForm((p) => ({ ...p, flange_drg_no: e.target.value }))}
-                    placeholder="IP17101C"
-                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Inspection Info</label>
-                  <input
-                    value={form.inspection_info}
-                    onChange={(e) => setForm((p) => ({ ...p, inspection_info: e.target.value }))}
-                    placeholder="QN1270137/CL3"
-                    className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Hydro Test Plan</label>
-                  <input
-                    value={form.hydro_plan_ref}
-                    onChange={(e) => setForm((p) => ({ ...p, hydro_plan_ref: e.target.value }))}
-                    className="w-full rounded border border-slate-300 px-2.5 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Material Wt. (kg)</label>
-                  <input
-                    type="number"
-                    step="0.001"
-                    value={form.material_wt_kg}
-                    onChange={(e) => setForm((p) => ({ ...p, material_wt_kg: e.target.value }))}
-                    placeholder="35.000"
-                    className="w-full rounded border border-slate-300 px-2.5 py-2"
-                  />
-                </div>
-                {form.flow_type === "FOUNDRY_MEDIATED" && (
-                  <>
-                    <div>
-                      <label className="block font-medium text-amber-800 mb-1">
-                        JSONS Product Code (PC)
-                      </label>
-                      <input
-                        value={form.product_code}
-                        onChange={(e) => setForm((p) => ({ ...p, product_code: e.target.value }))}
-                        placeholder="LO0100 / LO0085A"
-                        className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-medium text-amber-800 mb-1">
-                        JSONS PO Sequence No.
-                      </label>
-                      <input
-                        value={form.jsons_po_seq_no}
-                        onChange={(e) =>
-                          setForm((p) => ({ ...p, jsons_po_seq_no: e.target.value }))
-                        }
-                        placeholder="26/12642/10"
-                        className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-medium text-amber-800 mb-1">
-                        Casting Draw Ref (R-No.)
-                      </label>
-                      <input
-                        value={form.draw_ref_no}
-                        onChange={(e) => setForm((p) => ({ ...p, draw_ref_no: e.target.value }))}
-                        placeholder="R33846-00"
-                        className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
-                      />
-                    </div>
-                  </>
-                )}
               </div>
-            ) : (
-              <div className="space-y-3 pt-3 border-t border-slate-200 text-xs">
-                <div className="flex items-center justify-between">
-                  <div className="font-semibold text-slate-900">
-                    PO Components / Line Items ({poLinesDraft.length})
+
+              {editingPo ? (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-2 border-t border-slate-200">
+                  <div className="sm:col-span-2">
+                    <label className="block font-medium text-slate-700 mb-1">Component *</label>
+                    <ComponentCombobox
+                      components={components}
+                      value={form.component_id}
+                      onChange={(compId) => {
+                        const comp = components.find((c) => c.id === compId);
+                        const v = comp?.variants?.[0];
+                        setForm((p) => ({
+                          ...p,
+                          component_id: compId,
+                          variant_id: v?.id ?? "",
+                          unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
+                          raw_material_code: v?.raw_code ?? "",
+                          hydro_plan_ref: comp?.hydro_test_plan ?? "",
+                          flange_standard_override: v?.flange_standard ?? "",
+                        }));
+                      }}
+                    />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPoLinesDraft((prev) => [...prev, makeDefaultLineDraft(prev.length)])
-                    }
-                    className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add Component to PO
-                  </button>
-                </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Material / IN Variant</label>
+                    <select
+                      value={form.variant_id}
+                      onChange={(e) => {
+                        const v = selectedComp?.variants?.find((x) => x.id === e.target.value);
+                        setForm((p) => ({
+                          ...p,
+                          variant_id: e.target.value,
+                          unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
+                          raw_material_code: v?.raw_code ?? "",
+                          flange_standard_override: v?.flange_standard ?? "",
+                        }));
+                      }}
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
+                    >
+                      {(selectedComp?.variants ?? []).map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.material_grade} · {v.in_code ?? "No IN"}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-                <div className="space-y-3">
-                  {poLinesDraft.map((ln, idx) => {
-                    const rowComp = components.find((c) => c.id === ln.component_id);
-                    const updateLine = (patch: Partial<PoLineDraft>) =>
-                      setPoLinesDraft((prev) =>
-                        prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
-                      );
-                    return (
-                      <div
-                        key={idx}
-                        className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono font-semibold text-slate-700">
-                            Component #{idx + 1} (Item {ln.line_item_no})
-                          </span>
-                          {poLinesDraft.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPoLinesDraft((prev) => prev.filter((_, i) => i !== idx))
-                              }
-                              className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 hover:text-rose-700"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" /> Remove
-                            </button>
-                          )}
-                        </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Item No.</label>
+                    <input
+                      value={form.line_item_no}
+                      onChange={(e) => setForm((p) => ({ ...p, line_item_no: e.target.value }))}
+                      placeholder="00010"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Ordered Qty (PC) *</label>
+                    <input
+                      required
+                      type="number"
+                      min={1}
+                      value={form.ksb_ordered_qty}
+                      onChange={(e) => setForm((p) => ({ ...p, ksb_ordered_qty: e.target.value }))}
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Unit Rate (INR)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={form.unit_rate_inr}
+                      onChange={(e) => setForm((p) => ({ ...p, unit_rate_inr: e.target.value }))}
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
+                    />
+                  </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                          <div className="sm:col-span-1">
-                            <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
-                              Item No.
-                            </label>
-                            <input
-                              value={ln.line_item_no}
-                              onChange={(e) => updateLine({ line_item_no: e.target.value })}
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
-                            />
-                          </div>
-                          <div className="sm:col-span-4">
-                            <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
-                              Component *
-                            </label>
-                            <ComponentCombobox
-                              components={components}
-                              value={ln.component_id}
-                              onChange={(compId) => {
-                                const comp = components.find((c) => c.id === compId);
-                                const v = comp?.variants?.[0];
-                                updateLine({
-                                  component_id: compId,
-                                  variant_id: v?.id ?? "",
-                                  unit_rate_inr: String(v?.job_work_rate_inr ?? ln.unit_rate_inr),
-                                  raw_material_code: v?.raw_code ?? "",
-                                  hydro_plan_ref: comp?.hydro_test_plan ?? ln.hydro_plan_ref,
-                                  flange_standard_override:
-                                    v?.flange_standard ?? ln.flange_standard_override,
-                                });
-                              }}
-                            />
-                          </div>
-                          <div className="sm:col-span-3">
-                            <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
-                              Material / IN Variant
-                            </label>
-                            <select
-                              value={ln.variant_id}
-                              onChange={(e) => {
-                                const v = rowComp?.variants?.find((x) => x.id === e.target.value);
-                                updateLine({
-                                  variant_id: e.target.value,
-                                  unit_rate_inr: String(v?.job_work_rate_inr ?? ln.unit_rate_inr),
-                                  raw_material_code: v?.raw_code ?? ln.raw_material_code,
-                                  flange_standard_override:
-                                    v?.flange_standard ?? ln.flange_standard_override,
-                                });
-                              }}
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                            >
-                              {(rowComp?.variants ?? []).map((v) => (
-                                <option key={v.id} value={v.id}>
-                                  {v.material_grade} · {v.in_code ?? "No IN"}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="sm:col-span-2">
-                            <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
-                              Ordered Qty *
-                            </label>
-                            <input
-                              required
-                              type="number"
-                              min={1}
-                              value={ln.ksb_ordered_qty}
-                              onChange={(e) => updateLine({ ksb_ordered_qty: e.target.value })}
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                            />
-                          </div>
-                          <div className="sm:col-span-2">
-                            <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
-                              Rate (INR)
-                            </label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              value={ln.unit_rate_inr}
-                              onChange={(e) => updateLine({ unit_rate_inr: e.target.value })}
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                            />
-                          </div>
-                        </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Production Order No.</label>
+                    <input
+                      value={form.production_order_no}
+                      onChange={(e) => setForm((p) => ({ ...p, production_order_no: e.target.value }))}
+                      placeholder="001210273338"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Raw Material Code</label>
+                    <input
+                      value={form.raw_material_code}
+                      onChange={(e) => setForm((p) => ({ ...p, raw_material_code: e.target.value }))}
+                      placeholder="IN070618"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Flange Drg No.</label>
+                    <input
+                      value={form.flange_drg_no}
+                      onChange={(e) => setForm((p) => ({ ...p, flange_drg_no: e.target.value }))}
+                      placeholder="IP17101C"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                    />
+                  </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                          <div>
-                            <label className="block font-medium text-slate-700 mb-1">
-                              Production Order No.
-                            </label>
-                            <input
-                              value={ln.production_order_no}
-                              onChange={(e) =>
-                                updateLine({ production_order_no: e.target.value })
-                              }
-                              placeholder="001210273338"
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="block font-medium text-slate-700 mb-1">
-                              Raw Material Code
-                            </label>
-                            <input
-                              value={ln.raw_material_code}
-                              onChange={(e) => updateLine({ raw_material_code: e.target.value })}
-                              placeholder="IN070618"
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="block font-medium text-slate-700 mb-1">
-                              Hydro Test Plan
-                            </label>
-                            <input
-                              value={ln.hydro_plan_ref}
-                              onChange={(e) => updateLine({ hydro_plan_ref: e.target.value })}
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                            />
-                          </div>
-                          <div>
-                            <label className="block font-medium text-slate-700 mb-1">
-                              Delivery Date
-                            </label>
-                            <input
-                              type="date"
-                              value={ln.delivery_date}
-                              onChange={(e) => updateLine({ delivery_date: e.target.value })}
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                            />
-                          </div>
-                        </div>
-
-                        {form.flow_type === "FOUNDRY_MEDIATED" && (
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                            <div>
-                              <label className="block font-medium text-amber-800 mb-1">
-                                JSONS Product Code (PC)
-                              </label>
-                              <input
-                                value={ln.product_code}
-                                onChange={(e) => updateLine({ product_code: e.target.value })}
-                                placeholder="LO0100"
-                                className="w-full rounded border border-amber-300 bg-amber-50/40 px-2 py-1.5 font-mono"
-                              />
-                            </div>
-                            <div>
-                              <label className="block font-medium text-amber-800 mb-1">
-                                JSONS PO Seq No.
-                              </label>
-                              <input
-                                value={ln.jsons_po_seq_no}
-                                onChange={(e) => updateLine({ jsons_po_seq_no: e.target.value })}
-                                placeholder="26/12642/10"
-                                className="w-full rounded border border-amber-300 bg-amber-50/40 px-2 py-1.5 font-mono"
-                              />
-                            </div>
-                            <div>
-                              <label className="block font-medium text-amber-800 mb-1">
-                                Casting Draw Ref
-                              </label>
-                              <input
-                                value={ln.draw_ref_no}
-                                onChange={(e) => updateLine({ draw_ref_no: e.target.value })}
-                                placeholder="R33846-00"
-                                className="w-full rounded border border-amber-300 bg-amber-50/40 px-2 py-1.5 font-mono"
-                              />
-                            </div>
-                          </div>
-                        )}
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Inspection Info</label>
+                    <input
+                      value={form.inspection_info}
+                      onChange={(e) => setForm((p) => ({ ...p, inspection_info: e.target.value }))}
+                      placeholder="QN1270137/CL3"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Hydro Test Plan</label>
+                    <input
+                      value={form.hydro_plan_ref}
+                      onChange={(e) => setForm((p) => ({ ...p, hydro_plan_ref: e.target.value }))}
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Material Wt. (kg)</label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      value={form.material_wt_kg}
+                      onChange={(e) => setForm((p) => ({ ...p, material_wt_kg: e.target.value }))}
+                      placeholder="35.000"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
+                    />
+                  </div>
+                  {form.flow_type === "FOUNDRY_MEDIATED" && (
+                    <>
+                      <div>
+                        <label className="block font-medium text-amber-800 mb-1">
+                          JSONS Product Code (PC)
+                        </label>
+                        <input
+                          value={form.product_code}
+                          onChange={(e) => setForm((p) => ({ ...p, product_code: e.target.value }))}
+                          placeholder="LO0100 / LO0085A"
+                          className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
+                        />
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+                      <div>
+                        <label className="block font-medium text-amber-800 mb-1">
+                          JSONS PO Sequence No.
+                        </label>
+                        <input
+                          value={form.jsons_po_seq_no}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, jsons_po_seq_no: e.target.value }))
+                          }
+                          placeholder="26/12642/10"
+                          className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-amber-800 mb-1">
+                          Casting Draw Ref (R-No.)
+                        </label>
+                        <input
+                          value={form.draw_ref_no}
+                          onChange={(e) => setForm((p) => ({ ...p, draw_ref_no: e.target.value }))}
+                          placeholder="R33846-00"
+                          className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
+                        />
+                      </div>
+                    </>
+                  )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                  <div className="sm:col-span-3 space-y-3 pt-2 border-t border-slate-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-slate-900">
+                        Logged Inward Batches &amp; Pieces ({editInwardBatches.reduce((s, b) => s + b.pieces.length, 0)} / {Number(form.ksb_ordered_qty) || 0} ordered)
+                      </div>
+                      {(() => {
+                        const ordered = Math.max(1, Number(form.ksb_ordered_qty) || 1);
+                        const loggedCount = editInwardBatches.reduce((s, b) => s + b.pieces.length, 0);
+                        const remaining = Math.max(0, ordered - loggedCount);
+                        if (remaining <= 0) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const fallbackMeta = resolveRegisterMetaForLine({
+                                customerId: form.customer_id,
+                                endOemId: form.end_oem_id,
+                                poNo: form.ksb_po_no,
+                                poDate: form.ksb_po_date,
+                                componentId: form.component_id,
+                                variantId: form.variant_id,
+                                rate: form.unit_rate_inr,
+                                rawCode: form.raw_material_code,
+                                deliveryDate: form.delivery_date,
+                                despatchMonth: form.ksb_despatch_month || form.ksb_required_month,
+                                flangeOverride: form.flange_standard_override,
+                                remarks: form.remarks,
+                              });
+                              setEditInwardBatches((prev) => [
+                                ...prev,
+                                buildDefaultInwardBatchDraft({
+                                  qty: remaining,
+                                  poNo: form.ksb_po_no,
+                                  enabled: true,
+                                  existingCount: loggedCount,
+                                  registerMeta: fallbackMeta,
+                                }),
+                              ]);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Add Inward Batch ({remaining} pending)
+                          </button>
+                        );
+                      })()}
+                    </div>
+
+                    {editInwardBatches.length === 0 ? (
+                      <div className="rounded border border-dashed border-slate-300 bg-slate-50 p-3 text-xs text-slate-500">
+                        No inward batches logged on this PO component yet. Click <strong>Add Inward Batch</strong> above to log inward castings &amp; Job Sr. Nos.
+                      </div>
+                    ) : (
+                      editInwardBatches.map((batchDraft, bIdx) => {
+                        const ordered = Math.max(1, Number(form.ksb_ordered_qty) || 1);
+                        const otherCount = editInwardBatches.reduce(
+                          (s, b, idx) => (idx === bIdx ? s : s + b.pieces.length),
+                          0
+                        );
+                        const maxForBatch = Math.max(1, ordered - otherCount);
+                        return (
+                          <InlineInwardSection
+                            key={batchDraft.batch_id ?? `new-batch-${bIdx}`}
+                            draft={batchDraft}
+                            onChange={(nextBatch) =>
+                              setEditInwardBatches((prev) =>
+                                prev.map((item, idx) => (idx === bIdx ? nextBatch : item))
+                              )
+                            }
+                            flowType={form.flow_type}
+                            poNo={form.ksb_po_no}
+                            maxQty={maxForBatch}
+                            existingCount={otherCount}
+                            allowToggle={false}
+                            title={
+                              batchDraft.batch_id
+                                ? `Inward Batch #${bIdx + 1} (Editable)`
+                                : `New Inward Batch #${bIdx + 1}`
+                            }
+                            onRemoveBatch={
+                              !batchDraft.batch_id
+                                ? () =>
+                                  setEditInwardBatches((prev) =>
+                                    prev.filter((_, idx) => idx !== bIdx)
+                                  )
+                                : undefined
+                            }
+                          />
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 pt-3 border-t border-slate-200 text-xs">
+                  <div className="flex items-center justify-between">
+                    <div className="font-semibold text-slate-900">
+                      PO Components &amp; Inward Castings ({poLinesDraft.length})
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPoLinesDraft((prev) => [
+                          ...prev,
+                          makeDefaultLineDraft(prev.length, {
+                            customerId: form.customer_id,
+                            endOemId: form.end_oem_id,
+                            poNo: form.ksb_po_no,
+                            poDate: form.ksb_po_date,
+                            remarks: form.remarks,
+                          }),
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add Component to PO
+                    </button>
+                  </div>
+
+                  <div className="space-y-4">
+                    {poLinesDraft.map((ln, idx) => {
+                      const rowComp = components.find((c) => c.id === ln.component_id);
+                      const updateLine = (patch: Partial<PoLineDraft>) =>
+                        setPoLinesDraft((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+                        );
+                      return (
+                        <div
+                          key={idx}
+                          className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-3"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono font-semibold text-slate-700">
+                              Component #{idx + 1} (Item {ln.line_item_no})
+                            </span>
+                            {poLinesDraft.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPoLinesDraft((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 hover:text-rose-700"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Remove
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                            <div className="sm:col-span-1">
+                              <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
+                                Item No.
+                              </label>
+                              <input
+                                value={ln.line_item_no}
+                                onChange={(e) => updateLine({ line_item_no: e.target.value })}
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                              />
+                            </div>
+                            <div className="sm:col-span-4">
+                              <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
+                                Component *
+                              </label>
+                              <ComponentCombobox
+                                components={components}
+                                value={ln.component_id}
+                                onChange={(compId) => {
+                                  const comp = components.find((c) => c.id === compId);
+                                  const v = comp?.variants?.[0];
+                                  const nextRate = String(v?.job_work_rate_inr ?? ln.unit_rate_inr);
+                                  const nextRaw = v?.raw_code ?? "";
+                                  const nextFlange = v?.flange_standard ?? "";
+                                  const nextMeta = resolveRegisterMetaForLine({
+                                    customerId: form.customer_id,
+                                    endOemId: form.end_oem_id,
+                                    poNo: form.ksb_po_no,
+                                    poDate: form.ksb_po_date,
+                                    componentId: compId,
+                                    variantId: v?.id ?? "",
+                                    rate: nextRate,
+                                    rawCode: nextRaw,
+                                    deliveryDate: ln.delivery_date,
+                                    flangeOverride: nextFlange,
+                                    remarks: form.remarks,
+                                  });
+                                  updateLine({
+                                    component_id: compId,
+                                    variant_id: v?.id ?? "",
+                                    unit_rate_inr: nextRate,
+                                    raw_material_code: nextRaw,
+                                    hydro_plan_ref: comp?.hydro_test_plan ?? "",
+                                    flange_standard_override: nextFlange,
+                                    inward: {
+                                      ...ln.inward,
+                                      register_meta: nextMeta,
+                                    },
+                                  });
+                                }}
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
+                                Material / IN Variant
+                              </label>
+                              <select
+                                value={ln.variant_id}
+                                onChange={(e) => {
+                                  const v = rowComp?.variants?.find((x) => x.id === e.target.value);
+                                  const nextRate = String(v?.job_work_rate_inr ?? ln.unit_rate_inr);
+                                  const nextRaw = v?.raw_code ?? "";
+                                  const nextFlange = v?.flange_standard ?? "";
+                                  const nextMeta = resolveRegisterMetaForLine({
+                                    customerId: form.customer_id,
+                                    endOemId: form.end_oem_id,
+                                    poNo: form.ksb_po_no,
+                                    poDate: form.ksb_po_date,
+                                    componentId: ln.component_id,
+                                    variantId: e.target.value,
+                                    rate: nextRate,
+                                    rawCode: nextRaw,
+                                    deliveryDate: ln.delivery_date,
+                                    flangeOverride: nextFlange,
+                                    remarks: form.remarks,
+                                  });
+                                  updateLine({
+                                    variant_id: e.target.value,
+                                    unit_rate_inr: nextRate,
+                                    raw_material_code: nextRaw,
+                                    flange_standard_override: nextFlange,
+                                    inward: {
+                                      ...ln.inward,
+                                      register_meta: nextMeta,
+                                    },
+                                  });
+                                }}
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                              >
+                                {(rowComp?.variants ?? []).map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.material_grade} · {v.in_code ?? "No IN"}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
+                                Ordered Qty *
+                              </label>
+                              <input
+                                required
+                                type="number"
+                                min={1}
+                                value={ln.ksb_ordered_qty}
+                                onChange={(e) => {
+                                  const nextOrderedStr = e.target.value;
+                                  const nextOrdered = Math.max(1, Number(nextOrderedStr) || 1);
+                                  updateLine({
+                                    ksb_ordered_qty: nextOrderedStr,
+                                    inward: {
+                                      ...ln.inward,
+                                      qty: nextOrdered,
+                                      pieces: generatePieceDrafts({
+                                        poNo: form.ksb_po_no,
+                                        qty: nextOrdered,
+                                        startSr: ln.inward.start_sr_no,
+                                        defaultHeat: ln.inward.default_heat,
+                                        existingPieces: ln.inward.pieces,
+                                        jsonsDcNo:
+                                          form.flow_type === "FOUNDRY_MEDIATED"
+                                            ? ln.inward.jsons_dc_no
+                                            : "",
+                                      }),
+                                    },
+                                  });
+                                }}
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block font-medium text-slate-700 mb-1 whitespace-nowrap">
+                                Rate (INR)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={ln.unit_rate_inr}
+                                onChange={(e) => {
+                                  const nextRate = e.target.value;
+                                  updateLine({
+                                    unit_rate_inr: nextRate,
+                                    inward: {
+                                      ...ln.inward,
+                                      register_meta: {
+                                        ...ln.inward.register_meta,
+                                        rate: nextRate,
+                                      },
+                                    },
+                                  });
+                                }}
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                            <div>
+                              <label className="block font-medium text-slate-700 mb-1">
+                                Production Order No.
+                              </label>
+                              <input
+                                value={ln.production_order_no}
+                                onChange={(e) =>
+                                  updateLine({ production_order_no: e.target.value })
+                                }
+                                placeholder="001210273338"
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-medium text-slate-700 mb-1">
+                                Raw Material Code
+                              </label>
+                              <input
+                                value={ln.raw_material_code}
+                                onChange={(e) => {
+                                  const nextRaw = e.target.value;
+                                  updateLine({
+                                    raw_material_code: nextRaw,
+                                    inward: {
+                                      ...ln.inward,
+                                      register_meta: {
+                                        ...ln.inward.register_meta,
+                                        raw_code: nextRaw,
+                                      },
+                                    },
+                                  });
+                                }}
+                                placeholder="IN070618"
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-medium text-slate-700 mb-1">
+                                Hydro Test Plan
+                              </label>
+                              <input
+                                value={ln.hydro_plan_ref}
+                                onChange={(e) => updateLine({ hydro_plan_ref: e.target.value })}
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-medium text-slate-700 mb-1">
+                                Delivery Date
+                              </label>
+                              <input
+                                type="date"
+                                value={ln.delivery_date}
+                                onChange={(e) => {
+                                  const nextDel = e.target.value;
+                                  updateLine({
+                                    delivery_date: nextDel,
+                                    inward: {
+                                      ...ln.inward,
+                                      register_meta: {
+                                        ...ln.inward.register_meta,
+                                        ksb_despatch_month:
+                                          nextDel
+                                            ? nextDel.slice(0, 7)
+                                            : ln.inward.register_meta.ksb_despatch_month,
+                                      },
+                                    },
+                                  });
+                                }}
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                              />
+                            </div>
+                          </div>
+
+                          {form.flow_type === "FOUNDRY_MEDIATED" && (
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div>
+                                <label className="block font-medium text-amber-800 mb-1">
+                                  JSONS Product Code (PC)
+                                </label>
+                                <input
+                                  value={ln.product_code}
+                                  onChange={(e) => updateLine({ product_code: e.target.value })}
+                                  placeholder="LO0100"
+                                  className="w-full rounded border border-amber-300 bg-amber-50/40 px-2 py-1.5 font-mono"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-medium text-amber-800 mb-1">
+                                  JSONS PO Seq No.
+                                </label>
+                                <input
+                                  value={ln.jsons_po_seq_no}
+                                  onChange={(e) => updateLine({ jsons_po_seq_no: e.target.value })}
+                                  placeholder="26/12642/10"
+                                  className="w-full rounded border border-amber-300 bg-amber-50/40 px-2 py-1.5 font-mono"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-medium text-amber-800 mb-1">
+                                  Casting Draw Ref
+                                </label>
+                                <input
+                                  value={ln.draw_ref_no}
+                                  onChange={(e) => updateLine({ draw_ref_no: e.target.value })}
+                                  placeholder="R33846-00"
+                                  className="w-full rounded border border-amber-300 bg-amber-50/40 px-2 py-1.5 font-mono"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          <InlineInwardSection
+                            draft={ln.inward}
+                            onChange={(nextInward) => updateLine({ inward: nextInward })}
+                            flowType={form.flow_type}
+                            poNo={form.ksb_po_no}
+                            maxQty={Math.max(1, Number(ln.ksb_ordered_qty) || 1)}
+                            allowToggle
+                            title={`Log Inward & Assign Job Sr. Nos. (Component #${idx + 1})`}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-3.5 border-t border-slate-200 bg-slate-50/70 shrink-0">
               <div>
                 {editingPo &&
                   (!confirmDeletePo ? (
@@ -1265,8 +1630,10 @@ export function OrdersClient({
                   {isPending
                     ? "Saving..."
                     : editingPo
-                      ? "Update Purchase Order"
-                      : "Save Purchase Order"}
+                      ? "Update PO & Inward Details"
+                      : poLinesDraft.some((ln) => ln.inward.enabled)
+                        ? "Save Purchase Order & Log Inward"
+                        : "Save Purchase Order"}
                 </button>
               </div>
             </div>
@@ -1276,12 +1643,12 @@ export function OrdersClient({
 
       {/* Inward Material Receipt & Piece Serialization Modal */}
       {inwardTarget && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-hidden">
           <form
             onSubmit={handleLogInward}
-            className="w-full max-w-3xl rounded-lg bg-white border border-slate-200 p-5 space-y-4 my-6"
+            className="w-full max-w-5xl rounded-xl bg-white border border-slate-200 shadow-xl flex flex-col max-h-[90vh] overflow-hidden"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 shrink-0">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
                   Log Inward Castings &amp; Assign Job Sr. Nos.
@@ -1304,313 +1671,31 @@ export function OrdersClient({
               </button>
             </div>
 
-            {inwardErr && (
-              <div className="rounded bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
-                {inwardErr}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Inward Challan No. *
-                </label>
-                <input
-                  required
-                  value={inwardForm.inward_challan_no}
-                  onChange={(e) =>
-                    setInwardForm((p) => ({ ...p, inward_challan_no: e.target.value }))
-                  }
-                  placeholder="KSB/CH/102"
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Inward Challan Date *
-                </label>
-                <input
-                  required
-                  type="date"
-                  value={inwardForm.inward_challan_date}
-                  onChange={(e) =>
-                    setInwardForm((p) => ({ ...p, inward_challan_date: e.target.value }))
-                  }
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Received Date *</label>
-                <input
-                  required
-                  type="date"
-                  value={inwardForm.received_date}
-                  onChange={(e) =>
-                    setInwardForm((p) => ({ ...p, received_date: e.target.value }))
-                  }
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Received Qty (max{" "}
-                  {Math.max(
-                    1,
-                    Number(inwardTarget.ksb_ordered_qty ?? 0) -
-                    Number(inwardTarget.qty_received_total ?? 0)
-                  )}
-                  )
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={Math.max(
-                    1,
-                    Number(inwardTarget.ksb_ordered_qty ?? 0) -
-                    Number(inwardTarget.qty_received_total ?? 0)
-                  )}
-                  value={inwardForm.qty}
-                  onChange={(e) => {
-                    const maxPending = Math.max(
-                      1,
-                      Number(inwardTarget.ksb_ordered_qty ?? 0) -
-                      Number(inwardTarget.qty_received_total ?? 0)
-                    );
-                    const q = Math.max(1, Math.min(maxPending, Number(e.target.value) || 1));
-                    const existingCount = pieces.filter(
-                      (p) => p.po_line_item_id === inwardTarget.po_line_item_id
-                    ).length;
-                    setInwardForm((p) => ({ ...p, qty: q }));
-                    buildPieceDrafts(
-                      inwardTarget.ksb_po_no,
-                      q,
-                      inwardForm.start_sr_no,
-                      inwardForm.default_heat,
-                      existingCount
-                    );
-                  }}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Starting Job Sr. No. *
-                </label>
-                <input
-                  value={inwardForm.start_sr_no}
-                  onChange={(e) => {
-                    const sr = e.target.value;
-                    const existingCount = pieces.filter(
-                      (p) => p.po_line_item_id === inwardTarget.po_line_item_id
-                    ).length;
-                    setInwardForm((p) => ({ ...p, start_sr_no: sr }));
-                    buildPieceDrafts(
-                      inwardTarget.ksb_po_no,
-                      inwardForm.qty,
-                      sr,
-                      inwardForm.default_heat,
-                      existingCount
-                    );
-                  }}
-                  placeholder="Enter start Sr. No. (e.g. 064)"
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Default Heat Code</label>
-                <input
-                  value={inwardForm.default_heat}
-                  onChange={(e) => {
-                    const h = e.target.value;
-                    setInwardForm((p) => ({ ...p, default_heat: h }));
-                    setPieceDrafts((prev) => prev.map((x) => ({ ...x, heat_no: h })));
-                  }}
-                  placeholder="12K26"
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </div>
-              {inwardTarget.flow_type === "FOUNDRY_MEDIATED" && (
-                <>
-                  <div>
-                    <label className="block font-medium text-amber-800 mb-1">
-                      JSONS D.C. No. (JF/F/1506)
-                    </label>
-                    <input
-                      value={inwardForm.jsons_dc_no}
-                      onChange={(e) => {
-                        const dc = e.target.value;
-                        setInwardForm((p) => ({
-                          ...p,
-                          jsons_dc_no: dc,
-                          inward_challan_no: p.inward_challan_no || dc,
-                        }));
-                        setPieceDrafts((prev) =>
-                          prev.map((x, idx) => ({
-                            ...x,
-                            jsons_po_seq_ref: dc ? `${dc}/${10 + idx}` : "",
-                          }))
-                        );
-                      }}
-                      placeholder="26/12642"
-                      className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium text-amber-800 mb-1">
-                      Goods Value (Rs.)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={inwardForm.goods_value_inr}
-                      onChange={(e) =>
-                        setInwardForm((p) => ({ ...p, goods_value_inr: e.target.value }))
-                      }
-                      placeholder="131820"
-                      className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium text-amber-800 mb-1">
-                      Nature of Processing
-                    </label>
-                    <input
-                      value={inwardForm.nature_of_processing}
-                      onChange={(e) =>
-                        setInwardForm((p) => ({ ...p, nature_of_processing: e.target.value }))
-                      }
-                      className="w-full rounded border border-amber-300 bg-amber-50/40 px-2.5 py-2"
-                    />
-                  </div>
-                </>
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              {inwardErr && (
+                <div className="rounded bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
+                  {inwardErr}
+                </div>
               )}
+
+              <InlineInwardSection
+                draft={inwardModalDraft}
+                onChange={setInwardModalDraft}
+                flowType={inwardTarget.flow_type}
+                poNo={inwardTarget.ksb_po_no}
+                maxQty={Math.max(
+                  1,
+                  Number(inwardTarget.ksb_ordered_qty ?? 0) -
+                  Number(inwardTarget.qty_received_total ?? 0)
+                )}
+                existingCount={
+                  pieces.filter((p) => p.po_line_item_id === inwardTarget.po_line_item_id).length
+                }
+                allowToggle={false}
+              />
             </div>
 
-            <InwardRegisterFields value={registerMeta} onChange={setRegisterMeta} />
-
-            <div className="rounded border border-slate-200 overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                    <th className="py-2 px-2.5">Job Sr. No.</th>
-                    <th className="py-2 px-2.5">Heat Code</th>
-                    <th className="py-2 px-2.5">KSB PO / Piece Ref</th>
-                    {inwardTarget.flow_type === "FOUNDRY_MEDIATED" && (
-                      <th className="py-2 px-2.5 text-amber-800">JSONS PO Seq</th>
-                    )}
-                    <th className="py-2 px-2.5">Incoming Crack?</th>
-                    <th className="py-2 px-2.5">Rejection / Crack Note</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {pieceDrafts.map((pd, idx) => (
-                    <tr key={idx}>
-                      <td className="py-1.5 px-2.5">
-                        <input
-                          required
-                          value={pd.jai_serial_no}
-                          onChange={(e) =>
-                            setPieceDrafts((prev) =>
-                              prev.map((x, i) =>
-                                i === idx ? { ...x, jai_serial_no: e.target.value } : x
-                              )
-                            )
-                          }
-                          className="w-24 rounded border border-slate-300 px-2 py-1 font-mono"
-                        />
-                      </td>
-                      <td className="py-1.5 px-2.5">
-                        <input
-                          required
-                          value={pd.heat_no}
-                          onChange={(e) =>
-                            setPieceDrafts((prev) =>
-                              prev.map((x, i) =>
-                                i === idx ? { ...x, heat_no: e.target.value } : x
-                              )
-                            )
-                          }
-                          className="w-24 rounded border border-slate-300 px-2 py-1 font-mono"
-                        />
-                      </td>
-                      <td className="py-1.5 px-2.5">
-                        <input
-                          value={pd.po_piece_ref}
-                          onChange={(e) =>
-                            setPieceDrafts((prev) =>
-                              prev.map((x, i) =>
-                                i === idx ? { ...x, po_piece_ref: e.target.value } : x
-                              )
-                            )
-                          }
-                          className="w-36 rounded border border-slate-300 px-2 py-1 font-mono"
-                        />
-                      </td>
-                      {inwardTarget.flow_type === "FOUNDRY_MEDIATED" && (
-                        <td className="py-1.5 px-2.5">
-                          <input
-                            value={pd.jsons_po_seq_ref}
-                            onChange={(e) =>
-                              setPieceDrafts((prev) =>
-                                prev.map((x, i) =>
-                                  i === idx ? { ...x, jsons_po_seq_ref: e.target.value } : x
-                                )
-                              )
-                            }
-                            placeholder="26/12642/10"
-                            className="w-28 rounded border border-amber-300 bg-amber-50/40 px-2 py-1 font-mono"
-                          />
-                        </td>
-                      )}
-                      <td className="py-1.5 px-2.5">
-                        <label className="inline-flex items-center gap-1.5">
-                          <input
-                            type="checkbox"
-                            checked={pd.incoming_crack}
-                            onChange={(e) =>
-                              setPieceDrafts((prev) =>
-                                prev.map((x, i) =>
-                                  i === idx
-                                    ? {
-                                      ...x,
-                                      incoming_crack: e.target.checked,
-                                      incoming_crack_note:
-                                        e.target.checked && !x.incoming_crack_note
-                                          ? "Found crack at outer O.D. Hence sending back as it is."
-                                          : x.incoming_crack_note,
-                                    }
-                                    : x
-                                )
-                              )
-                            }
-                          />
-                          <span className={pd.incoming_crack ? "text-rose-700 font-semibold" : ""}>
-                            {pd.incoming_crack ? "CRACK (NB)" : "OK"}
-                          </span>
-                        </label>
-                      </td>
-                      <td className="py-1.5 px-2.5">
-                        <input
-                          disabled={!pd.incoming_crack}
-                          value={pd.incoming_crack_note}
-                          onChange={(e) =>
-                            setPieceDrafts((prev) =>
-                              prev.map((x, i) =>
-                                i === idx ? { ...x, incoming_crack_note: e.target.value } : x
-                              )
-                            )
-                          }
-                          placeholder="Note if cracked..."
-                          className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100"
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50/70 shrink-0">
               <button
                 type="button"
                 onClick={() => setInwardTarget(null)}

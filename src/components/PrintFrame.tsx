@@ -8,28 +8,34 @@ export function PrintFrame({
   title,
   onClose,
   orientation = "portrait",
+  fitToScreen = false,
   children,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   orientation?: "portrait" | "landscape";
+  fitToScreen?: boolean;
   children: React.ReactNode;
 }) {
   if (!open || typeof document === "undefined") return null;
   const isLandscape = orientation === "landscape";
 
   return createPortal(
-    <div className="print-backdrop fixed inset-0 z-[70] overflow-y-auto bg-slate-900/60 p-4 flex items-start justify-center">
+    <div className="print-backdrop fixed inset-0 z-[70] overflow-hidden bg-slate-900/60 p-4 flex items-center justify-center">
       {isLandscape && (
         <style>{`@media print { @page { size: A4 landscape; margin: 0; } }`}</style>
       )}
       <div
-        className={`print-dialog w-full rounded-lg bg-white shadow-xl border border-slate-300 overflow-hidden my-4 ${
-          isLandscape ? "print-dialog-landscape max-w-[308mm]" : "max-w-[222mm]"
+        className={`print-dialog w-full rounded-lg bg-white shadow-xl border border-slate-300 flex flex-col max-h-[92vh] overflow-hidden print:max-h-none print:overflow-visible ${
+          isLandscape
+            ? fitToScreen
+              ? "print-dialog-landscape max-w-[96vw] xl:max-w-[308mm]"
+              : "print-dialog-landscape max-w-[308mm]"
+            : "max-w-[222mm]"
         }`}
       >
-        <div className="no-print flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3">
+        <div className="no-print flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3 shrink-0">
           <div className="text-sm font-semibold text-slate-900">{title}</div>
           <div className="flex items-center gap-2">
             <button
@@ -49,11 +55,17 @@ export function PrintFrame({
             </button>
           </div>
         </div>
-        <div className="overflow-x-auto print:overflow-visible">
+        <div
+          className={`flex-1 overflow-y-auto print:overflow-visible ${
+            fitToScreen ? "overflow-x-hidden" : "overflow-x-auto"
+          }`}
+        >
           <div
             className={`print-sheet bg-white text-slate-900 box-border mx-auto ${
               isLandscape
-                ? "print-sheet-landscape w-full min-w-[277mm] sm:w-[297mm] min-h-[210mm] p-[8mm] sm:p-[10mm]"
+                ? fitToScreen
+                  ? "print-sheet-landscape w-full p-4 sm:p-[7mm] min-h-[210mm] print:w-[297mm]"
+                  : "print-sheet-landscape w-full min-w-[277mm] sm:w-[297mm] min-h-[210mm] p-[8mm] sm:p-[10mm]"
                 : "w-full sm:w-[210mm] min-h-[297mm] p-[10mm] sm:p-[12mm]"
             }`}
           >

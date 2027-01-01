@@ -15,6 +15,7 @@ export interface InwardRegisterFilter {
   status?: "ALL" | "PENDING" | "DISP";
   fromDate?: string;
   toDate?: string;
+  batchIds?: string[];
 }
 
 interface RawChallanInfo {
@@ -45,8 +46,8 @@ interface RawPieceRow {
 interface RawBatchRow {
   id: string;
   po_line_item_id: string;
-  inward_challan_no: string;
-  inward_challan_date: string;
+  inward_challan_no: string | null;
+  inward_challan_date: string | null;
   received_date: string;
   received_qty: number;
   ksb_batch_ref: string | null;
@@ -83,6 +84,7 @@ interface RawBatchRow {
       base_drawing_no: string;
       drawing_rev: string | null;
       execution_drawing_no: string | null;
+      execution_formula_note: string | null;
       connection_drilling_opts: string[] | null;
       stage_taper_spec: string | null;
       stage_drill_holes: number | null;
@@ -132,7 +134,7 @@ export async function getCommonInwardRegisterRows(
         ),
         component:components(
           id, name, size_label, base_drawing_no, drawing_rev, execution_drawing_no,
-          connection_drilling_opts, stage_taper_spec, stage_drill_holes, stage_drill_dist_mm,
+          execution_formula_note, connection_drilling_opts, stage_taper_spec, stage_drill_holes, stage_drill_dist_mm,
           default_quality_class, requires_wr, wr_size_spec, wr_in_code,
           requires_throttle, throttle_spec, throttle_in_code, hg_no_of_holes, hg_bore_dia
         ),
@@ -175,7 +177,9 @@ export async function getCommonInwardRegisterRows(
       )
     `
     )
-    .in("inward_batch_id", batchIds);
+    .in("inward_batch_id", batchIds)
+    .order("created_at", { ascending: true })
+    .order("jai_serial_no", { ascending: true });
 
   const piecesByBatch = new Map<string, RawPieceRow[]>();
   for (const p of (piecesData ?? []) as unknown as RawPieceRow[]) {
@@ -226,14 +230,18 @@ export async function getCommonInwardRegisterRows(
       plant = plant.slice(4).trim() || null;
     }
 
-    const heatNo =
-      Array.from(
-        new Set(
-          batchPieces
-            .map((p) => cleanRegisterValue(p.heat_no))
-            .filter((x): x is string => Boolean(x))
-        )
-      ).join(", ") || null;
+    const heatSeen = new Set<string>();
+    const heatList: string[] = [];
+    for (const p of batchPieces) {
+      const h = cleanRegisterValue(p.heat_no);
+      if (!h) continue;
+      const key = h.toUpperCase();
+      if (!heatSeen.has(key)) {
+        heatSeen.add(key);
+        heatList.push(h);
+      }
+    }
+    const heatNo = heatList.join(", ") || null;
 
     const rtNo =
       Array.from(
@@ -280,6 +288,9 @@ export async function getCommonInwardRegisterRows(
     const subMachiningDrg =
       cleanRegisterValue(meta.sub_machining_drg) ??
       cleanRegisterValue(line.component?.execution_drawing_no);
+    const executionFormulaNote =
+      cleanRegisterValue(meta.execution_formula_note) ??
+      cleanRegisterValue(line.component?.execution_formula_note);
 
     const inCode =
       cleanRegisterValue(meta.in_code) ?? cleanRegisterValue(line.variant?.in_code);
@@ -425,6 +436,7 @@ export async function getCommonInwardRegisterRows(
       flangeDetails,
       drawingNo,
       subMachiningDrg,
+      executionFormulaNote,
       connectionDrilling,
       inCode,
       material,
@@ -452,6 +464,14 @@ export async function getCommonInwardRegisterRows(
       status: derivedStatus,
       remark: cleanRegisterValue(meta.remark) ?? cleanRegisterValue(line.remarks),
     });
+  }
+
+  if (filter.batchIds && filter.batchIds.length > 0) {
+    const allowed = new Set(filter.batchIds);
+    const filtered = rows
+      .filter((r) => allowed.has(r.batchId))
+      .map((r, idx) => ({ ...r, srNo: idx + 1 }));
+    return filtered;
   }
 
   return rows;

@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { PrintFrame } from "@/components/PrintFrame";
 import {
+  getRegisterColumnWeight,
   INWARD_REGISTER_COLUMNS,
+  selectActiveRegisterColumns,
   type CommonInwardRegisterRow,
   type RegisterColumnDef,
 } from "@/lib/utils/inward-register-export";
@@ -40,10 +42,11 @@ export function CommonInwardRegisterModal({
   const [error, setError] = useState<string | null>(null);
   const [rows, setRows] = useState<CommonInwardRegisterRow[]>([]);
   const [activeColumns, setActiveColumns] = useState<RegisterColumnDef[]>([]);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<Set<string>>(new Set());
   const [printOpen, setPrintOpen] = useState(false);
 
   const buildQuery = useCallback(
-    (format: "json" | "xlsx") => {
+    (format: "json" | "xlsx", batchIds?: string[]) => {
       const params = new URLSearchParams();
       params.set("format", format);
       params.set("hideEmpty", hideEmpty ? "1" : "0");
@@ -55,6 +58,9 @@ export function CommonInwardRegisterModal({
       if (statusFilter !== "ALL") params.set("status", statusFilter);
       if (fromDate) params.set("fromDate", fromDate);
       if (toDate) params.set("toDate", toDate);
+      if (batchIds && batchIds.length > 0) {
+        params.set("batchIds", batchIds.join(","));
+      }
       return `/api/orders/inward-register/export?${params.toString()}`;
     },
     [poId, track, statusFilter, fromDate, toDate, hideEmpty]
@@ -84,10 +90,14 @@ export function CommonInwardRegisterModal({
           setError(data.error || `Failed to load inward register (HTTP ${res.status}).`);
           setRows([]);
           setActiveColumns([]);
+          setSelectedBatchIds(new Set());
         } else {
+          const loadedRows = data.rows ?? [];
+          const validIds = new Set(loadedRows.map((r) => r.batchId));
           setError(null);
-          setRows(data.rows ?? []);
+          setRows(loadedRows);
           setActiveColumns(data.activeColumns ?? []);
+          setSelectedBatchIds((prev) => new Set(Array.from(prev).filter((id) => validIds.has(id))));
         }
         setLoading(false);
       })
@@ -105,32 +115,60 @@ export function CommonInwardRegisterModal({
 
   if (!open) return null;
 
+  const hasSelection = selectedBatchIds.size > 0;
+  const allSelected = rows.length > 0 && selectedBatchIds.size === rows.length;
+  const selectedIdsList = hasSelection ? Array.from(selectedBatchIds) : undefined;
+  const targetRows = (
+    hasSelection ? rows.filter((r) => selectedBatchIds.has(r.batchId)) : rows
+  ).map((r, idx) => ({ ...r, srNo: idx + 1 }));
+
+  // In Print View, always omit columns that have no data in the printed rows
+  const printColumns = selectActiveRegisterColumns(targetRows, true);
+
+  function toggleRowSelection(batchId: string) {
+    setSelectedBatchIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(batchId)) next.delete(batchId);
+      else next.add(batchId);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    if (allSelected) {
+      setSelectedBatchIds(new Set());
+    } else {
+      setSelectedBatchIds(new Set(rows.map((r) => r.batchId)));
+    }
+  }
+
   const hiddenColsCount = Math.max(
     0,
     INWARD_REGISTER_COLUMNS.length - activeColumns.length
   );
-  const totalRecd = rows.reduce((s, r) => s + r.qtyReceived, 0);
-  const totalDisp = rows.reduce((s, r) => s + r.qtyDespatch, 0);
-  const totalBal = rows.reduce((s, r) => s + r.balQty, 0);
-  const totalBalAmt = rows.reduce((s, r) => s + r.balanceAmount, 0);
+  const totalRecd = targetRows.reduce((s, r) => s + r.qtyReceived, 0);
+  const totalDisp = targetRows.reduce((s, r) => s + r.qtyDespatch, 0);
+  const totalBal = targetRows.reduce((s, r) => s + r.balQty, 0);
+  const totalBalAmt = targetRows.reduce((s, r) => s + r.balanceAmount, 0);
 
-  // Build Row-5 super-header spans from pruned activeColumns
-  const groupSpans: { label: string | null; span: number }[] = [];
-  for (const col of activeColumns) {
-    const label =
-      col.groupBanner === "FOR VOLUTE CASING (THROTTLE)"
-        ? "FOR VOLUTE CASING"
-        : (col.groupBanner ?? null);
-    const prev = groupSpans[groupSpans.length - 1];
-    if (prev && prev.label === label && label !== null) {
-      prev.span += 1;
-    } else if (prev && prev.label === null && label === null) {
-      prev.span += 1;
-    } else {
-      groupSpans.push({ label, span: 1 });
+  function buildGroupSpans(cols: RegisterColumnDef[]) {
+    const spans: { label: string | null; span: number }[] = [];
+    for (const col of cols) {
+      const label =
+        col.groupBanner === "FOR VOLUTE CASING (THROTTLE)"
+          ? "FOR VOLUTE CASING"
+          : (col.groupBanner ?? null);
+      const prev = spans[spans.length - 1];
+      if (prev && prev.label === label && label !== null) {
+        prev.span += 1;
+      } else if (prev && prev.label === null && label === null) {
+        prev.span += 1;
+      } else {
+        spans.push({ label, span: 1 });
+      }
     }
+    return spans;
   }
-  const hasAnyGroupBanner = groupSpans.some((g) => g.label !== null);
 
   function renderCellContent(row: CommonInwardRegisterRow, col: RegisterColumnDef) {
     const raw = row[col.key];
@@ -144,23 +182,52 @@ export function CommonInwardRegisterModal({
   }
 
   function renderRegisterTable(compact = false) {
-    const colCount = activeColumns.length;
+    const tableCols = compact ? printColumns : activeColumns;
+    const tableRows = compact ? targetRows : rows;
+    const spans = buildGroupSpans(tableCols);
+    const hasBanner = spans.some((g) => g.label !== null);
+    const colCount = tableCols.length;
     const compactFont =
-      colCount >= 24 ? "text-[6.5px]" : colCount >= 18 ? "text-[7.5px]" : "text-[8.5px]";
-    const cellPad = compact ? "px-1 py-1" : "px-2 py-1";
-    const headPad = compact ? "px-1 py-1" : "px-2 py-1.5";
+      colCount >= 28
+        ? "text-[6px]"
+        : colCount >= 22
+          ? "text-[6.8px]"
+          : colCount >= 16
+            ? "text-[7.5px]"
+            : "text-[8.5px]";
+    const cellPad = compact ? "px-[2px] py-[2.5px]" : "px-2 py-1";
+    const headPad = compact ? "px-[2px] py-[3px]" : "px-2 py-1.5";
+    const totalWeight = tableCols.reduce((s, c) => s + getRegisterColumnWeight(c), 0) || 1;
+
     return (
       <table
-        className={`w-full border-collapse text-left ${compact ? `${compactFont} leading-tight` : "text-[11px]"}`}
+        className={`w-full border-collapse text-left ${
+          compact ? `table-fixed ${compactFont} leading-[1.15]` : "text-[11px]"
+        }`}
       >
+        {compact && (
+          <colgroup>
+            {tableCols.map((col) => (
+              <col
+                key={col.key}
+                style={{
+                  width: `${((getRegisterColumnWeight(col) / totalWeight) * 100).toFixed(2)}%`,
+                }}
+              />
+            ))}
+          </colgroup>
+        )}
         <thead>
-          {hasAnyGroupBanner && (
+          {hasBanner && (
             <tr className="bg-blue-50/90 text-slate-900">
-              {groupSpans.map((g, idx) => (
+              {!compact && (
+                <th className="border border-slate-300 bg-white border-x-0 border-t-0" />
+              )}
+              {spans.map((g, idx) => (
                 <th
                   key={idx}
                   colSpan={g.span}
-                  className={`border border-slate-300 ${compact ? "px-1 py-0.5" : "px-2 py-1"} text-center font-bold uppercase ${
+                  className={`border border-slate-300 ${compact ? "px-0.5 py-0.5 [overflow-wrap:anywhere]" : "px-2 py-1"} text-center font-bold uppercase ${
                     g.label ? "bg-blue-100/80 text-blue-950" : "bg-white border-x-0 border-t-0"
                   }`}
                 >
@@ -170,11 +237,24 @@ export function CommonInwardRegisterModal({
             </tr>
           )}
           <tr className="bg-slate-100 text-slate-800 uppercase">
-            {activeColumns.map((col) => (
+            {!compact && (
+              <th className={`border border-slate-300 ${headPad} text-center w-9`}>
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  onChange={toggleSelectAll}
+                  title={allSelected ? "Clear selection" : "Select all entries"}
+                  className="h-3.5 w-3.5 rounded border-slate-300 accent-blue-600 cursor-pointer"
+                />
+              </th>
+            )}
+            {tableCols.map((col) => (
               <th
                 key={col.key}
                 className={`border border-slate-300 ${headPad} font-bold ${
-                  compact ? "whitespace-normal break-words" : "whitespace-nowrap"
+                  compact
+                    ? "whitespace-normal [overflow-wrap:anywhere]"
+                    : "whitespace-nowrap"
                 } ${
                   col.align === "right"
                     ? "text-right"
@@ -189,39 +269,65 @@ export function CommonInwardRegisterModal({
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
-            <tr key={r.batchId} className="hover:bg-slate-50">
-              {activeColumns.map((col) => (
-                <td
-                  key={col.key}
-                  className={`border border-slate-300 ${cellPad} ${
-                    compact ? "break-words" : ""
-                  } ${
-                    col.align === "right"
-                      ? "text-right num"
-                      : col.align === "center"
-                        ? "text-center"
-                        : "text-left"
-                  } ${
-                    col.key === "status"
-                      ? r.status === "DISP"
-                        ? "font-bold text-emerald-700"
-                        : r.status === "PARTIAL"
-                          ? "font-bold text-blue-700"
-                          : "font-bold text-amber-700"
-                      : col.key === "srNo" || col.key === "poNo" || col.key === "inCode"
-                        ? "font-mono"
-                        : ""
-                  }`}
-                >
-                  {renderCellContent(r, col)}
-                </td>
-              ))}
-            </tr>
-          ))}
-          {rows.length > 0 && (
+          {tableRows.map((r) => {
+            const isChecked = selectedBatchIds.has(r.batchId);
+            return (
+              <tr
+                key={r.batchId}
+                className={
+                  !compact && isChecked
+                    ? "bg-blue-50/60 hover:bg-blue-50"
+                    : "hover:bg-slate-50"
+                }
+              >
+                {!compact && (
+                  <td
+                    onClick={() => toggleRowSelection(r.batchId)}
+                    className={`border border-slate-300 ${cellPad} text-center cursor-pointer`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleRowSelection(r.batchId)}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Select PO ${r.poNo ?? r.srNo}`}
+                      className="h-3.5 w-3.5 rounded border-slate-300 accent-blue-600 cursor-pointer"
+                    />
+                  </td>
+                )}
+                {tableCols.map((col) => (
+                  <td
+                    key={col.key}
+                    className={`border border-slate-300 ${cellPad} ${
+                      compact ? "[overflow-wrap:anywhere]" : ""
+                    } ${
+                      col.align === "right"
+                        ? "text-right num"
+                        : col.align === "center"
+                          ? "text-center"
+                          : "text-left"
+                    } ${
+                      col.key === "status"
+                        ? r.status === "DISP"
+                          ? "font-bold text-emerald-700"
+                          : r.status === "PARTIAL"
+                            ? "font-bold text-blue-700"
+                            : "font-bold text-amber-700"
+                        : col.key === "srNo" || col.key === "poNo" || col.key === "inCode"
+                          ? "font-mono"
+                          : ""
+                    }`}
+                  >
+                    {renderCellContent(r, col)}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
+          {tableRows.length > 0 && (
             <tr className="bg-slate-100 font-bold text-slate-900">
-              {activeColumns.map((col, idx) => {
+              {!compact && <td className={`border border-slate-400 ${cellPad}`} />}
+              {tableCols.map((col, idx) => {
                 const sumKeys = new Set([
                   "qtyReceived",
                   "qtyDespatch",
@@ -233,7 +339,7 @@ export function CommonInwardRegisterModal({
                 let text = "";
                 if (idx === 0) text = "TOTAL";
                 else if (sumKeys.has(col.key)) {
-                  const total = rows.reduce((s, r) => s + Number(r[col.key] ?? 0), 0);
+                  const total = tableRows.reduce((s, r) => s + Number(r[col.key] ?? 0), 0);
                   text = col.isCurrency
                     ? `₹${total.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`
                     : String(total);
@@ -242,6 +348,8 @@ export function CommonInwardRegisterModal({
                   <td
                     key={col.key}
                     className={`border border-slate-400 ${cellPad} ${
+                      compact ? "[overflow-wrap:anywhere]" : ""
+                    } ${
                       col.align === "right" ? "text-right num" : "text-center"
                     }`}
                   >
@@ -258,14 +366,14 @@ export function CommonInwardRegisterModal({
 
   return (
     <div
-      className="print-modal-wrapper fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center"
+      className="print-modal-wrapper fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-hidden"
       onClick={onClose}
     >
       <div
-        className="no-print w-full max-w-[96vw] rounded-xl bg-white p-5 shadow-xl space-y-4 my-4 text-xs"
+        className="no-print w-full max-w-[96vw] rounded-xl bg-white shadow-xl flex flex-col max-h-[92vh] overflow-hidden text-xs"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="h-9 w-9 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
               <FileSpreadsheet className="h-5 w-5" />
@@ -281,6 +389,18 @@ export function CommonInwardRegisterModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {hasSelection && (
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-semibold text-blue-800">
+                {selectedBatchIds.size} of {rows.length} selected
+                <button
+                  type="button"
+                  onClick={() => setSelectedBatchIds(new Set())}
+                  className="text-blue-600 hover:text-blue-900 underline font-medium"
+                >
+                  Clear
+                </button>
+              </span>
+            )}
             <button
               type="button"
               onClick={() => setPrintOpen(true)}
@@ -288,15 +408,17 @@ export function CommonInwardRegisterModal({
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               <Printer className="h-3.5 w-3.5" />
-              Print Sheet
+              {hasSelection ? `Print Sheet (${selectedBatchIds.size})` : "Print Sheet"}
             </button>
             <a
-              href={buildQuery("xlsx")}
+              href={buildQuery("xlsx", selectedIdsList)}
               download
               className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
             >
               <Download className="h-3.5 w-3.5" />
-              Download Excel (.xlsx)
+              {hasSelection
+                ? `Download Excel (${selectedBatchIds.size})`
+                : "Download Excel (.xlsx)"}
             </a>
             <button
               type="button"
@@ -307,6 +429,7 @@ export function CommonInwardRegisterModal({
             </button>
           </div>
         </div>
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
 
         {/* Filters */}
         <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 flex flex-wrap items-end gap-3">
@@ -405,8 +528,10 @@ export function CommonInwardRegisterModal({
         {/* Summary KPI Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <div className="rounded border border-slate-200 bg-white px-3 py-2">
-            <div className="text-[10px] uppercase text-slate-500">Inward Lots</div>
-            <div className="text-base font-bold text-slate-900 num">{rows.length}</div>
+            <div className="text-[10px] uppercase text-slate-500">
+              {hasSelection ? "Selected Lots" : "Inward Lots"}
+            </div>
+            <div className="text-base font-bold text-slate-900 num">{targetRows.length}</div>
           </div>
           <div className="rounded border border-slate-200 bg-white px-3 py-2">
             <div className="text-[10px] uppercase text-slate-500">Qty Received</div>
@@ -445,13 +570,15 @@ export function CommonInwardRegisterModal({
             {renderRegisterTable(false)}
           </div>
         )}
+        </div>
       </div>
 
-      {/* Print Frame (Landscape A4 with only active non-empty columns) */}
+      {/* Print Frame (Landscape A4 fit-to-width with only active non-empty columns) */}
       <PrintFrame
         open={printOpen}
         orientation="landscape"
-        title={`Common Inward Register ${poNo ? `— PO ${poNo}` : ""}`}
+        fitToScreen
+        title={`Common Inward Register ${poNo ? `— PO ${poNo}` : ""}${hasSelection ? ` (${targetRows.length} selected)` : ""}`}
         onClose={() => setPrintOpen(false)}
       >
         <div className="space-y-2 text-[10px]">
@@ -466,11 +593,11 @@ export function CommonInwardRegisterModal({
             </div>
             <div className="text-right text-[10px] text-slate-600">
               <div>
-                Lots: <strong>{rows.length}</strong> · Qty Recd: <strong>{totalRecd}</strong> ·
+                Lots: <strong>{targetRows.length}</strong> · Qty Recd: <strong>{totalRecd}</strong> ·
                 Disp: <strong>{totalDisp}</strong> · Bal: <strong>{totalBal}</strong>
               </div>
               <div>
-                Active Columns: {activeColumns.length} (Empty / unrelated omitted)
+                Active Columns: {printColumns.length} (Empty / unrelated omitted)
               </div>
             </div>
           </div>

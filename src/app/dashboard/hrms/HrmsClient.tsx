@@ -2280,12 +2280,12 @@ export function HrmsClient({
 
       {/* WORKER + BANK DETAILS MODAL */}
       {workerModalOpen && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-hidden">
           <form
             onSubmit={handleSaveWorker}
-            className="w-full max-w-5xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-6 text-xs"
+            className="w-full max-w-5xl rounded-xl bg-white shadow-xl flex flex-col max-h-[90vh] overflow-hidden text-xs"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 shrink-0">
               <h2 className="text-sm font-bold text-slate-900">
                 {editingWorker
                   ? `Edit Worker — ${editingWorker.full_name}`
@@ -2296,6 +2296,7 @@ export function HrmsClient({
               </button>
             </div>
 
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
             {err && (
               <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">
                 {err}
@@ -2857,8 +2858,9 @@ export function HrmsClient({
                 className="w-full rounded border border-slate-300 px-2.5 py-2"
               />
             </div>
+            </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50/70 shrink-0">
               <button
                 type="button"
                 onClick={() => setWorkerModalOpen(false)}
@@ -2900,15 +2902,15 @@ export function HrmsClient({
       {/* WORKER COMPLETE PROFILE DETAILS MODAL */}
       {viewingWorker && (
         <div
-          className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-start justify-center"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-hidden"
           onClick={() => setViewingWorker(null)}
         >
           <div
-            className="w-full max-w-4xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-6 text-xs"
+            className="w-full max-w-4xl rounded-xl bg-white shadow-xl flex flex-col max-h-[90vh] overflow-hidden text-xs"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 shrink-0">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">
                   Worker Complete Profile — {viewingWorker.worker_code}
@@ -2942,6 +2944,7 @@ export function HrmsClient({
               </div>
             </div>
 
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
             {viewingWorker.deleted_at && (
               <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -3236,8 +3239,9 @@ export function HrmsClient({
               <div className="text-[11px] text-slate-500 mb-0.5">Notes / Remarks</div>
               <div className="text-slate-900">{viewingWorker.notes || "—"}</div>
             </div>
+            </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50/70 shrink-0">
               <button
                 type="button"
                 onClick={() => setViewingWorker(null)}
@@ -3253,11 +3257,11 @@ export function HrmsClient({
       {/* DELETE WORKER CONFIRMATION MODAL */}
       {deletingWorker && (
         <div
-          className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 flex items-center justify-center"
+          className="fixed inset-0 z-50 overflow-hidden bg-slate-900/50 p-4 flex items-center justify-center"
           onClick={() => !isPending && setDeletingWorker(null)}
         >
           <div
-            className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-4 text-xs"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-white p-5 shadow-xl space-y-4 text-xs"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">

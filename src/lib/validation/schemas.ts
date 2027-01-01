@@ -169,6 +169,48 @@ export const bulkComponentsSchema = z.object({
   items: z.array(componentInputSchema).min(1, "Add at least one component").max(50),
 });
 
+export const inwardPieceItemSchema = z.object({
+  jai_serial_no: z.string().trim().min(1, "Job Sr. No. required").max(32),
+  heat_no: z.string().trim().min(1, "Heat Code required").max(48),
+  po_piece_ref: z.string().trim().max(48).optional().nullable(),
+  jsons_po_seq_ref: z.string().trim().max(60).optional().nullable(),
+  incoming_crack: z.boolean().default(false),
+  incoming_crack_note: z.string().trim().max(240).optional().nullable(),
+});
+
+export const inwardPieceEditItemSchema = inwardPieceItemSchema.extend({
+  id: z.string().uuid().optional().nullable(),
+});
+
+export const inwardBatchInlineSchema = z.object({
+  received_date: z.string().min(4, "Received Date required"),
+  ksb_batch_ref: z.string().trim().max(48).optional().nullable(),
+  jsons_dc_no: z.string().trim().max(60).optional().nullable(),
+  jsons_dc_date: z.string().optional().nullable(),
+  goods_value_inr: z.coerce.number().min(0).optional().nullable(),
+  nature_of_processing: z.string().trim().max(180).optional().nullable(),
+  expected_duration_days: z.coerce.number().int().min(1).optional().nullable(),
+  register_meta: z.record(z.string(), z.string().optional().nullable()).optional(),
+  pieces: z.array(inwardPieceItemSchema).min(1, "Add at least one serialized piece"),
+});
+
+export const inwardBatchUpdateItemSchema = z.object({
+  batch_id: z.string().uuid().optional().nullable(),
+  received_date: z.string().min(4, "Received Date required"),
+  ksb_batch_ref: z.string().trim().max(48).optional().nullable(),
+  jsons_dc_no: z.string().trim().max(60).optional().nullable(),
+  jsons_dc_date: z.string().optional().nullable(),
+  goods_value_inr: z.coerce.number().min(0).optional().nullable(),
+  nature_of_processing: z.string().trim().max(180).optional().nullable(),
+  expected_duration_days: z.coerce.number().int().min(1).optional().nullable(),
+  register_meta: z.record(z.string(), z.string().optional().nullable()).optional(),
+  pieces: z.array(inwardPieceEditItemSchema).min(1, "Add at least one serialized piece"),
+});
+
+export const inwardBatchUpdateSchema = inwardBatchUpdateItemSchema.extend({
+  po_line_item_id: z.string().uuid("Select PO Line Item"),
+});
+
 export const poLineItemInputSchema = z.object({
   line_item_no: z.string().trim().min(1).max(16).default("00010"),
   component_id: z.string().uuid("Select component"),
@@ -190,6 +232,7 @@ export const poLineItemInputSchema = z.object({
   flange_confirmed: z.boolean().default(true),
   flange_standard_override: z.string().trim().max(80).optional().nullable(),
   remarks: z.string().trim().max(500).optional().nullable(),
+  inward_batch: inwardBatchInlineSchema.optional().nullable(),
 });
 
 export const purchaseOrderHeaderSchema = z.object({
@@ -220,21 +263,13 @@ export const purchaseOrderCreateSchema = purchaseOrderHeaderSchema.merge(poLineI
 export const purchaseOrderUpdateSchema = purchaseOrderCreateSchema.extend({
   purchase_order_id: z.string().uuid("Purchase Order ID required"),
   po_line_item_id: z.string().uuid("PO Line Item ID required"),
-});
-
-export const inwardPieceItemSchema = z.object({
-  jai_serial_no: z.string().trim().min(1, "Job Sr. No. required").max(32),
-  heat_no: z.string().trim().min(1, "Heat Code required").max(48),
-  po_piece_ref: z.string().trim().max(48).optional().nullable(),
-  jsons_po_seq_ref: z.string().trim().max(60).optional().nullable(),
-  incoming_crack: z.boolean().default(false),
-  incoming_crack_note: z.string().trim().max(240).optional().nullable(),
+  inward_batches: z.array(inwardBatchUpdateItemSchema).optional(),
 });
 
 export const inwardBatchCreateSchema = z.object({
   po_line_item_id: z.string().uuid("Select PO Line Item"),
-  inward_challan_no: z.string().trim().min(1, "Inward Challan No required").max(80),
-  inward_challan_date: z.string().min(4, "Inward Challan Date required"),
+  inward_challan_no: z.string().trim().max(80).optional().nullable(),
+  inward_challan_date: z.string().optional().nullable(),
   received_date: z.string().min(4, "Received Date required"),
   ksb_batch_ref: z.string().trim().max(48).optional().nullable(),
   jsons_dc_no: z.string().trim().max(60).optional().nullable(),

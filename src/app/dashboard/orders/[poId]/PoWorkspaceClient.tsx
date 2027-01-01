@@ -7,6 +7,7 @@ import {
   addPoLineItemAction,
   deletePoLineItemAction,
   logInwardBatchAction,
+  updateInwardBatchAction,
 } from "@/lib/actions/operations";
 import type {
   CastingPieceRow,
@@ -15,6 +16,7 @@ import type {
   HydroCertificateRow,
   InspectionReportRow,
   InstrumentRow,
+  InwardBatchDetailRow,
   LockedPoConfig,
   LptCertificateRow,
   PoBalanceRow,
@@ -31,9 +33,17 @@ import { DispatchClient } from "@/app/dashboard/dispatch/DispatchClient";
 import { ComponentCombobox } from "@/components/ComponentCombobox";
 import {
   buildInitialRegisterMeta,
-  InwardRegisterFields,
   type InwardRegisterMeta,
 } from "@/components/InwardRegisterFields";
+import {
+  buildDefaultInwardBatchDraft,
+  buildEditableInwardBatchDraft,
+  generatePieceDrafts,
+  InlineInwardSection,
+  toInwardBatchPayload,
+  toInwardBatchUpdatePayload,
+  type InwardBatchDraft,
+} from "@/components/InlineInwardSection";
 import { CommonInwardRegisterModal } from "@/components/CommonInwardRegisterModal";
 import { DismissibleBanner } from "@/components/DismissibleBanner";
 import {
@@ -45,6 +55,7 @@ import {
   FileText,
   Gauge,
   PackagePlus,
+  Pencil,
   Plus,
   Trash2,
   Truck,
@@ -89,17 +100,6 @@ type EnrichedLineItem = PoLineDetailRow & {
   } | null;
 };
 
-interface InwardBatchSummary {
-  id: string;
-  po_line_item_id: string;
-  inward_challan_no: string;
-  inward_challan_date: string;
-  received_date: string;
-  received_qty: number;
-  ksb_batch_ref: string | null;
-  jsons_dc_no: string | null;
-}
-
 export function PoWorkspaceClient({
   po,
   lineItems,
@@ -122,7 +122,7 @@ export function PoWorkspaceClient({
   po: PoHeader;
   lineItems: EnrichedLineItem[];
   balances: PoBalanceRow[];
-  inwardBatches: InwardBatchSummary[];
+  inwardBatches: InwardBatchDetailRow[];
   pieces: CastingPieceRow[];
   instruments?: InstrumentRow[];
   reports: InspectionReportRow[];
@@ -166,7 +166,92 @@ export function PoWorkspaceClient({
   const track = po.flow_type === "FOUNDRY_MEDIATED" ? "JSONS" : "KSB";
   const balMap = new Map(balances.map((b) => [b.po_line_item_id, b]));
 
-  // Add Component to PO modal
+  function buildNewLineRegisterMeta(fields: {
+    component_id: string;
+    variant_id: string;
+    raw_material_code: string;
+    flange_standard_override: string;
+    unit_rate_inr: string;
+    delivery_date: string;
+  }): InwardRegisterMeta {
+    const comp = catalogComponents.find((c) => c.id === fields.component_id);
+    const v = comp?.variants?.find((x) => x.id === fields.variant_id) ?? comp?.variants?.[0];
+    return buildInitialRegisterMeta({
+      company: po.customer?.short_name,
+      plant: po.end_oem?.short_name,
+      rawCode: fields.raw_material_code || v?.raw_code,
+      poNo: po.ksb_po_no,
+      poDate: po.ksb_po_date,
+      description: comp?.name,
+      size: comp?.size_label,
+      despatchMonth: fields.delivery_date ? fields.delivery_date.slice(0, 7) : undefined,
+      flangeDetails: fields.flange_standard_override || v?.flange_standard,
+      drawingNo: comp?.base_drawing_no,
+      drawingRev: comp?.drawing_rev,
+      subMachiningDrg: comp?.execution_drawing_no,
+      executionFormulaNote: comp?.execution_formula_note,
+      connectionDrilling: comp?.connection_drilling_opts,
+      inCode: v?.in_code,
+      material: v?.material_grade,
+      taperSize: comp?.stage_taper_spec,
+      noOfHoles: comp?.stage_drill_holes,
+      drillDist: comp?.stage_drill_dist_mm,
+      qualityClass: v?.quality_class ?? comp?.default_quality_class,
+      rate: Number(fields.unit_rate_inr) || v?.job_work_rate_inr || 0,
+      priority: po.priority,
+      requiresWr: comp?.requires_wr,
+      wrSize: comp?.wr_size_spec,
+      wrInCode: comp?.wr_in_code,
+      requiresThrottle: comp?.requires_throttle,
+      throttleSpec: comp?.throttle_spec,
+      throttleInCode: comp?.throttle_in_code,
+      hgNoOfHoles: comp?.hg_no_of_holes,
+      hgBoreDia: comp?.hg_bore_dia,
+      deliveryDate: fields.delivery_date || undefined,
+      params: paramsByComponent[fields.component_id] ?? [],
+      remark: po.remarks,
+    });
+  }
+
+  function buildLineRegisterMeta(line: EnrichedLineItem): InwardRegisterMeta {
+    return buildInitialRegisterMeta({
+      company: po.customer?.short_name,
+      plant: po.end_oem?.short_name,
+      rawCode: line.raw_material_code ?? line.variant?.raw_code,
+      poNo: po.ksb_po_no,
+      poDate: po.ksb_po_date,
+      description: line.component?.name,
+      size: line.component?.size_label,
+      despatchMonth: line.ksb_despatch_month ?? line.ksb_required_month,
+      flangeDetails: line.flange_standard_override ?? line.variant?.flange_standard,
+      drawingNo: line.component?.base_drawing_no,
+      drawingRev: line.component?.drawing_rev,
+      subMachiningDrg: line.component?.execution_drawing_no,
+      executionFormulaNote: line.component?.execution_formula_note,
+      connectionDrilling: line.component?.connection_drilling_opts,
+      inCode: line.variant?.in_code,
+      material: line.variant?.material_grade,
+      taperSize: line.component?.stage_taper_spec,
+      noOfHoles: line.component?.stage_drill_holes,
+      drillDist: line.component?.stage_drill_dist_mm,
+      qualityClass: line.variant?.quality_class ?? line.component?.default_quality_class,
+      rate: line.unit_rate_inr,
+      priority: po.priority,
+      requiresWr: line.component?.requires_wr,
+      wrSize: line.component?.wr_size_spec,
+      wrInCode: line.component?.wr_in_code,
+      requiresThrottle: line.component?.requires_throttle,
+      throttleSpec: line.component?.throttle_spec,
+      throttleInCode: line.component?.throttle_in_code,
+      hgNoOfHoles: line.component?.hg_no_of_holes,
+      hgBoreDia: line.component?.hg_bore_dia,
+      deliveryDate: line.delivery_date,
+      params: paramsByComponent[line.component_id] ?? [],
+      remark: line.remarks ?? po.remarks,
+    });
+  }
+
+  // Add Component to PO modal (includes inline Log Inward section)
   const [addCompOpen, setAddCompOpen] = useState(false);
   const firstComp = catalogComponents[0];
   const firstVar = firstComp?.variants?.[0];
@@ -178,44 +263,29 @@ export function PoWorkspaceClient({
     unit_rate_inr: String(firstVar?.job_work_rate_inr ?? 0),
     production_order_no: "",
     raw_material_code: firstVar?.raw_code ?? "",
-    hydro_plan_ref: firstComp?.hydro_test_plan ?? "QN 10439 & IT 02176 C REV. 4",
+    hydro_plan_ref: firstComp?.hydro_test_plan ?? "",
+    flange_standard_override: firstVar?.flange_standard ?? "",
     delivery_date: "",
     product_code: "",
     jsons_po_seq_no: "",
     draw_ref_no: "",
   });
-
-  // Inward modal for a specific PO Component
-  const [inwardLine, setInwardLine] = useState<EnrichedLineItem | null>(null);
-  const [inwardForm, setInwardForm] = useState({
-    inward_challan_no: "",
-    inward_challan_date: new Date().toISOString().slice(0, 10),
-    received_date: new Date().toISOString().slice(0, 10),
-    ksb_batch_ref: "",
-    jsons_dc_no: "",
-    start_sr_no: "064",
-    qty: 4,
-    default_heat: "12K26",
-  });
-  const [pieceDrafts, setPieceDrafts] = useState<
-    { jai_serial_no: string; heat_no: string; po_piece_ref: string; jsons_po_seq_ref: string }[]
-  >([]);
-  const [registerMeta, setRegisterMeta] = useState<InwardRegisterMeta>(() =>
-    buildInitialRegisterMeta({})
+  const [newLineInwardDraft, setNewLineInwardDraft] = useState<InwardBatchDraft>(() =>
+    buildDefaultInwardBatchDraft({
+      qty: 1,
+      poNo: po.ksb_po_no,
+      enabled: true,
+      registerMeta: buildInitialRegisterMeta({}),
+    })
   );
 
-  function buildDrafts(startSr: string, qty: number, heat: string, line: EnrichedLineItem) {
-    const digits = startSr.replace(/\D/g, "");
-    const hasStart = digits.length > 0;
-    const startNum = hasStart ? parseInt(digits, 10) : 0;
-    const width = Math.max(3, digits.length);
-    return Array.from({ length: Math.max(1, Math.min(1000, qty)) }, (_, i) => ({
-      jai_serial_no: hasStart ? String(startNum + i).padStart(width, "0") : "",
-      heat_no: heat,
-      po_piece_ref: `${po.ksb_po_no}/${line.line_item_no}`,
-      jsons_po_seq_ref: line.jsons_po_seq_no ?? "",
-    }));
-  }
+  // Unified Log / Edit Inward modal for a specific PO Component
+  const [inwardModal, setInwardModal] = useState<{
+    mode: "create" | "edit";
+    line: EnrichedLineItem;
+    batch?: InwardBatchDetailRow;
+    draft: InwardBatchDraft;
+  } | null>(null);
 
   const lineStats = lineItems.map((ln) => {
     const bal = balMap.get(ln.id);
@@ -247,6 +317,37 @@ export function PoWorkspaceClient({
   });
   const lineStatMap = new Map(lineStats.map((s) => [s.ln.id, s]));
 
+  function openAddComponentModal() {
+    const comp = catalogComponents[0];
+    const v = comp?.variants?.[0];
+    const initialFields = {
+      line_item_no: String((lineItems.length + 1) * 10).padStart(5, "0"),
+      component_id: comp?.id ?? "",
+      variant_id: v?.id ?? "",
+      ksb_ordered_qty: "1",
+      unit_rate_inr: String(v?.job_work_rate_inr ?? 0),
+      production_order_no: "",
+      raw_material_code: v?.raw_code ?? "",
+      hydro_plan_ref: comp?.hydro_test_plan ?? "",
+      flange_standard_override: v?.flange_standard ?? "",
+      delivery_date: "",
+      product_code: "",
+      jsons_po_seq_no: "",
+      draw_ref_no: "",
+    };
+    setNewLine(initialFields);
+    setNewLineInwardDraft(
+      buildDefaultInwardBatchDraft({
+        qty: 1,
+        poNo: po.ksb_po_no,
+        enabled: true,
+        registerMeta: buildNewLineRegisterMeta(initialFields),
+      })
+    );
+    setErr(null);
+    setAddCompOpen(true);
+  }
+
   function openInwardForLine(line: EnrichedLineItem) {
     const stat = lineStatMap.get(line.id);
     const ordered = stat?.ordered ?? Number(line.ksb_ordered_qty ?? 0);
@@ -260,73 +361,71 @@ export function PoWorkspaceClient({
       setErr(`All ${ordered} ordered castings for Item ${line.line_item_no} are already received.`);
       return;
     }
-    const qty = remaining;
-    setInwardLine(line);
-    setInwardForm({
-      inward_challan_no: "",
-      inward_challan_date: new Date().toISOString().slice(0, 10),
-      received_date: new Date().toISOString().slice(0, 10),
-      ksb_batch_ref: "",
-      jsons_dc_no: "",
-      start_sr_no: "",
-      qty,
-      default_heat: "12K26",
-    });
-    setPieceDrafts(buildDrafts("", qty, "12K26", line));
-    setRegisterMeta(
-      buildInitialRegisterMeta({
-        company: po.customer?.short_name,
-        plant: po.end_oem?.short_name,
-        rawCode: line.raw_material_code ?? line.variant?.raw_code,
+    setInwardModal({
+      mode: "create",
+      line,
+      draft: buildDefaultInwardBatchDraft({
+        qty: remaining,
         poNo: po.ksb_po_no,
-        poDate: po.ksb_po_date,
-        description: line.component?.name,
-        size: line.component?.size_label,
-        despatchMonth: line.ksb_despatch_month ?? line.ksb_required_month,
-        flangeDetails: line.flange_standard_override ?? line.variant?.flange_standard,
-        drawingNo: line.component?.base_drawing_no,
-        drawingRev: line.component?.drawing_rev,
-        subMachiningDrg: line.component?.execution_drawing_no,
-        connectionDrilling: line.component?.connection_drilling_opts,
-        inCode: line.variant?.in_code,
-        material: line.variant?.material_grade,
-        taperSize: line.component?.stage_taper_spec,
-        noOfHoles: line.component?.stage_drill_holes,
-        drillDist: line.component?.stage_drill_dist_mm,
-        qualityClass: line.variant?.quality_class ?? line.component?.default_quality_class,
-        rate: line.unit_rate_inr,
-        priority: po.priority,
-        requiresWr: line.component?.requires_wr,
-        wrSize: line.component?.wr_size_spec,
-        wrInCode: line.component?.wr_in_code,
-        requiresThrottle: line.component?.requires_throttle,
-        throttleSpec: line.component?.throttle_spec,
-        throttleInCode: line.component?.throttle_in_code,
-        hgNoOfHoles: line.component?.hg_no_of_holes,
-        hgBoreDia: line.component?.hg_bore_dia,
-        deliveryDate: line.delivery_date,
-        params: paramsByComponent[line.component_id] ?? [],
-        remark: line.remarks ?? po.remarks,
-      })
-    );
+        enabled: true,
+        existingCount: stat?.linePieces.length ?? 0,
+        registerMeta: buildLineRegisterMeta(line),
+      }),
+    });
+    setErr(null);
+  }
+
+  function openEditBatchModal(batch: InwardBatchDetailRow, line: EnrichedLineItem) {
+    const batchPieces = pieces.filter((p) => p.inward_batch_id === batch.id);
+    setInwardModal({
+      mode: "edit",
+      line,
+      batch,
+      draft: buildEditableInwardBatchDraft({
+        batch,
+        pieces: batchPieces,
+        fallbackMeta: buildLineRegisterMeta(line),
+        poNo: po.ksb_po_no,
+      }),
+    });
     setErr(null);
   }
 
   function handleAddLine(e: React.FormEvent) {
     e.preventDefault();
     setErr(null);
+    const orderedQty = Math.max(0, Number(newLine.ksb_ordered_qty) || 0);
+    if (newLineInwardDraft.enabled) {
+      if (newLineInwardDraft.pieces.length > orderedQty) {
+        setErr(
+          `Inward Qty (${newLineInwardDraft.pieces.length}) cannot exceed Ordered Qty (${orderedQty}).`
+        );
+        return;
+      }
+      if (newLineInwardDraft.pieces.some((p) => !p.jai_serial_no.trim() || !p.heat_no.trim())) {
+        setErr("Every logged inward piece requires both Job Sr. No. and Heat Code.");
+        return;
+      }
+    }
     startTransition(async () => {
       const res = await addPoLineItemAction({
         purchase_order_id: po.id,
         ...newLine,
         flange_confirmed: true,
+        inward_batch: newLineInwardDraft.enabled
+          ? toInwardBatchPayload(newLineInwardDraft, po.flow_type)
+          : null,
       });
       if (!res.ok) {
         setErr(res.error || "Failed to add component to PO.");
         return;
       }
       setAddCompOpen(false);
-      setOkMsg("Component added to Purchase Order.");
+      setOkMsg(
+        newLineInwardDraft.enabled
+          ? `Component added to PO with ${newLineInwardDraft.pieces.length} inward piece(s) logged.`
+          : "Component added to Purchase Order."
+      );
       router.refresh();
     });
   }
@@ -346,37 +445,61 @@ export function PoWorkspaceClient({
 
   function handleSaveInward(e: React.FormEvent) {
     e.preventDefault();
-    if (!inwardLine) return;
-    const stat = lineStatMap.get(inwardLine.id);
+    if (!inwardModal) return;
+    const { mode, line, batch, draft } = inwardModal;
+    const stat = lineStatMap.get(line.id);
+    if (draft.pieces.some((p) => !p.jai_serial_no.trim() || !p.heat_no.trim())) {
+      setErr("Every piece requires both Job Sr. No. and Heat Code.");
+      return;
+    }
+
+    if (mode === "edit" && batch) {
+      const otherBatchesRecd = Math.max(0, (stat?.recd ?? 0) - Number(batch.received_qty ?? 0));
+      const maxForBatch = Math.max(1, (stat?.ordered ?? Number(line.ksb_ordered_qty ?? 0)) - otherBatchesRecd);
+      if (draft.pieces.length > maxForBatch) {
+        setErr(
+          `Batch piece count (${draft.pieces.length}) exceeds remaining PO allocation (${maxForBatch} of Ordered ${stat?.ordered ?? line.ksb_ordered_qty}).`
+        );
+        return;
+      }
+      setErr(null);
+      startTransition(async () => {
+        const res = await updateInwardBatchAction({
+          id: batch.id,
+          po_line_item_id: line.id,
+          ...toInwardBatchUpdatePayload(draft, po.flow_type),
+        });
+        if (!res.ok) {
+          setErr(res.error || "Failed to update inward batch.");
+          return;
+        }
+        setInwardModal(null);
+        setOkMsg(`Updated inward batch (${draft.pieces.length} pieces) under PO ${po.ksb_po_no}.`);
+        router.refresh();
+      });
+      return;
+    }
+
     const pending = stat?.pendingInward ?? 0;
-    if (pending <= 0 || pieceDrafts.length > pending) {
+    if (pending <= 0 || draft.pieces.length > pending) {
       setErr(
-        `Cannot log ${pieceDrafts.length} piece(s): only ${pending} pending inward against Ordered ${stat?.ordered ?? inwardLine.ksb_ordered_qty} (already Recd ${stat?.recd ?? 0}).`
+        `Cannot log ${draft.pieces.length} piece(s): only ${pending} pending inward against Ordered ${stat?.ordered ?? line.ksb_ordered_qty} (already Recd ${stat?.recd ?? 0}).`
       );
       return;
     }
     setErr(null);
     startTransition(async () => {
+      const payload = toInwardBatchPayload(draft, po.flow_type);
       const res = await logInwardBatchAction({
-        po_line_item_id: inwardLine.id,
-        inward_challan_no: inwardForm.inward_challan_no,
-        inward_challan_date: inwardForm.inward_challan_date,
-        received_date: inwardForm.received_date,
-        ksb_batch_ref: inwardForm.ksb_batch_ref || null,
-        jsons_dc_no: inwardForm.jsons_dc_no || null,
-        register_meta: registerMeta,
-        pieces: pieceDrafts.map((p) => ({
-          ...p,
-          incoming_crack: false,
-          incoming_crack_note: null,
-        })),
+        po_line_item_id: line.id,
+        ...payload,
       });
       if (!res.ok) {
         setErr(res.error || "Failed to log inward batch.");
         return;
       }
-      setInwardLine(null);
-      setOkMsg(`Logged ${pieceDrafts.length} serialized pieces under PO ${po.ksb_po_no}.`);
+      setInwardModal(null);
+      setOkMsg(`Logged ${draft.pieces.length} serialized pieces under PO ${po.ksb_po_no}.`);
       router.refresh();
     });
   }
@@ -491,13 +614,7 @@ export function PoWorkspaceClient({
           </button>
           <button
             type="button"
-            onClick={() => {
-              setNewLine((p) => ({
-                ...p,
-                line_item_no: String((lineItems.length + 1) * 10).padStart(5, "0"),
-              }));
-              setAddCompOpen(true);
-            }}
+            onClick={openAddComponentModal}
             className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700"
           >
             <Plus className="h-4 w-4" /> Add Component to this PO
@@ -726,6 +843,20 @@ export function PoWorkspaceClient({
                               Ordered Qty: 0
                             </span>
                           )}
+                          {lineBatches.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openEditBatchModal(lineBatches[0], ln)}
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                              title={
+                                lineBatches.length > 1
+                                  ? "Edit first inward batch (see Logged Inward Batches below for all)"
+                                  : "Edit inward batch & serialized pieces"
+                              }
+                            >
+                              <Pencil className="h-3 w-3" /> Edit Inward
+                            </button>
+                          )}
                           {lineBatches.length === 0 && lineItems.length > 1 && (
                             <button
                               type="button"
@@ -744,6 +875,89 @@ export function PoWorkspaceClient({
                 })}
               </tbody>
             </table>
+          </div>
+
+          {/* Logged Inward Batches (Editable) */}
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <PackagePlus className="h-4 w-4 text-blue-600" />
+                Logged Inward Batches ({inwardBatches.length})
+              </h2>
+              <span className="text-[11px] text-slate-500">
+                All inward dates, register metadata, Job Sr. Nos., and heat codes are editable.
+              </span>
+            </div>
+            {inwardBatches.length === 0 ? (
+              <div className="text-xs text-slate-500">
+                No inward batches logged yet for PO {po.ksb_po_no}. Click{" "}
+                <strong>Log Inward</strong> on any PO Component above or log directly while adding a
+                component.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded border border-slate-200">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider text-[11px]">
+                      <th className="py-2 px-3">Received Date</th>
+                      <th className="py-2 px-3">Item &amp; Component</th>
+                      <th className="py-2 px-3 text-right">Qty</th>
+                      <th className="py-2 px-3">Job Sr. Nos. / Heat Codes</th>
+                      <th className="py-2 px-3">Ref / Notes</th>
+                      <th className="py-2 px-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {inwardBatches.map((b) => {
+                      const line = lineItems.find((l) => l.id === b.po_line_item_id);
+                      const batchPieces = pieces.filter((p) => p.inward_batch_id === b.id);
+                      const heats = Array.from(
+                        new Set(batchPieces.map((p) => p.heat_no).filter(Boolean))
+                      );
+                      return (
+                        <tr key={b.id} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 font-mono">{b.received_date}</td>
+                          <td className="py-2 px-3">
+                            <span className="font-mono font-semibold text-slate-800">
+                              {line?.line_item_no ?? "—"}
+                            </span>{" "}
+                            · {line?.component?.name ?? "Component"} (
+                            {line?.component?.size_label ?? ""})
+                          </td>
+                          <td className="py-2 px-3 text-right num font-semibold">
+                            {b.received_qty}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[11px] text-slate-700">
+                            <div>
+                              {batchPieces.map((p) => p.jai_serial_no).join(", ") || "—"}
+                            </div>
+                            {heats.length > 0 && (
+                              <div className="text-slate-500">Heat: {heats.join(", ")}</div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-[11px] text-slate-600">
+                            {[b.ksb_batch_ref, b.jsons_dc_no, b.nature_of_processing]
+                              .filter(Boolean)
+                              .join(" · ") || "—"}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {line && (
+                              <button
+                                type="button"
+                                onClick={() => openEditBatchModal(b, line)}
+                                className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                              >
+                                <Pencil className="h-3 w-3" /> Edit Inward
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {/* Our Challan No. Traceability Matrix */}
@@ -922,19 +1136,20 @@ export function PoWorkspaceClient({
 
       {/* Add Component to PO Modal */}
       {addCompOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-hidden">
           <form
             onSubmit={handleAddLine}
-            className="w-full max-w-2xl rounded-xl bg-white p-5 shadow-xl space-y-4 text-xs"
+            className="w-full max-w-5xl rounded-xl bg-white shadow-xl flex flex-col max-h-[90vh] overflow-hidden text-xs"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 shrink-0">
               <h3 className="text-sm font-bold text-slate-900">
-                Add Component to PO {po.ksb_po_no}
+                Add Component &amp; Log Inward — PO {po.ksb_po_no}
               </h3>
               <button type="button" onClick={() => setAddCompOpen(false)}>
                 <X className="h-4 w-4 text-slate-500" />
               </button>
             </div>
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Item No.</label>
@@ -952,13 +1167,19 @@ export function PoWorkspaceClient({
                   onChange={(compId) => {
                     const comp = catalogComponents.find((c) => c.id === compId);
                     const v = comp?.variants?.[0];
-                    setNewLine((p) => ({
-                      ...p,
+                    const updated = {
+                      ...newLine,
                       component_id: compId,
                       variant_id: v?.id ?? "",
-                      unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
+                      unit_rate_inr: String(v?.job_work_rate_inr ?? newLine.unit_rate_inr),
                       raw_material_code: v?.raw_code ?? "",
-                      hydro_plan_ref: comp?.hydro_test_plan ?? p.hydro_plan_ref,
+                      hydro_plan_ref: comp?.hydro_test_plan ?? "",
+                      flange_standard_override: v?.flange_standard ?? "",
+                    };
+                    setNewLine(updated);
+                    setNewLineInwardDraft((prev) => ({
+                      ...prev,
+                      register_meta: buildNewLineRegisterMeta(updated),
                     }));
                   }}
                 />
@@ -970,11 +1191,17 @@ export function PoWorkspaceClient({
                   onChange={(e) => {
                     const comp = catalogComponents.find((c) => c.id === newLine.component_id);
                     const v = comp?.variants?.find((x) => x.id === e.target.value);
-                    setNewLine((p) => ({
-                      ...p,
+                    const updated = {
+                      ...newLine,
                       variant_id: e.target.value,
-                      unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
-                      raw_material_code: v?.raw_code ?? p.raw_material_code,
+                      unit_rate_inr: String(v?.job_work_rate_inr ?? newLine.unit_rate_inr),
+                      raw_material_code: v?.raw_code ?? "",
+                      flange_standard_override: v?.flange_standard ?? "",
+                    };
+                    setNewLine(updated);
+                    setNewLineInwardDraft((prev) => ({
+                      ...prev,
+                      register_meta: buildNewLineRegisterMeta(updated),
                     }));
                   }}
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
@@ -995,7 +1222,25 @@ export function PoWorkspaceClient({
                   type="number"
                   min={1}
                   value={newLine.ksb_ordered_qty}
-                  onChange={(e) => setNewLine((p) => ({ ...p, ksb_ordered_qty: e.target.value }))}
+                  onChange={(e) => {
+                    const q = Math.max(1, Number(e.target.value) || 1);
+                    setNewLine((p) => ({ ...p, ksb_ordered_qty: e.target.value }));
+                    setNewLineInwardDraft((prev) => {
+                      const nextQty = Math.min(prev.qty, q);
+                      return {
+                        ...prev,
+                        qty: nextQty,
+                        pieces: generatePieceDrafts({
+                          poNo: po.ksb_po_no,
+                          qty: nextQty,
+                          startSr: prev.start_sr_no,
+                          defaultHeat: prev.default_heat,
+                          existingPieces: prev.pieces,
+                          jsonsDcNo: prev.jsons_dc_no,
+                        }),
+                      };
+                    });
+                  }}
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
                 />
               </div>
@@ -1005,12 +1250,72 @@ export function PoWorkspaceClient({
                   type="number"
                   step="0.01"
                   value={newLine.unit_rate_inr}
-                  onChange={(e) => setNewLine((p) => ({ ...p, unit_rate_inr: e.target.value }))}
+                  onChange={(e) => {
+                    const updated = { ...newLine, unit_rate_inr: e.target.value };
+                    setNewLine(updated);
+                    setNewLineInwardDraft((prev) => ({
+                      ...prev,
+                      register_meta: {
+                        ...prev.register_meta,
+                        rate: e.target.value,
+                      },
+                    }));
+                  }}
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
                 />
               </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Delivery Date</label>
+                <input
+                  type="date"
+                  value={newLine.delivery_date}
+                  onChange={(e) => {
+                    const updated = { ...newLine, delivery_date: e.target.value };
+                    setNewLine(updated);
+                    setNewLineInwardDraft((prev) => ({
+                      ...prev,
+                      register_meta: {
+                        ...prev.register_meta,
+                        delivery_date: e.target.value,
+                        ksb_despatch_month: e.target.value
+                          ? e.target.value.slice(0, 7)
+                          : prev.register_meta.ksb_despatch_month,
+                      },
+                    }));
+                  }}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Raw Material Code</label>
+                <input
+                  value={newLine.raw_material_code}
+                  onChange={(e) => {
+                    const updated = { ...newLine, raw_material_code: e.target.value };
+                    setNewLine(updated);
+                    setNewLineInwardDraft((prev) => ({
+                      ...prev,
+                      register_meta: { ...prev.register_meta, raw_code: e.target.value },
+                    }));
+                  }}
+                  placeholder="Auto from variant"
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+
+            <InlineInwardSection
+              draft={newLineInwardDraft}
+              onChange={setNewLineInwardDraft}
+              flowType={po.flow_type}
+              poNo={po.ksb_po_no}
+              maxQty={Math.max(1, Number(newLine.ksb_ordered_qty) || 1)}
+              allowToggle
+              title="Log Inward & Assign Job Sr. Nos. (Same Activity)"
+            />
+            </div>
+
+            <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50/70 shrink-0">
               <button
                 type="button"
                 onClick={() => setAddCompOpen(false)}
@@ -1023,185 +1328,101 @@ export function PoWorkspaceClient({
                 disabled={isPending}
                 className="rounded bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
               >
-                {isPending ? "Adding..." : "Add Component"}
+                {isPending
+                  ? "Saving..."
+                  : newLineInwardDraft.enabled
+                  ? "Add Component & Log Inward"
+                  : "Add Component"}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Log Inward Modal */}
-      {inwardLine && (() => {
-        const inwardStat = lineStatMap.get(inwardLine.id);
-        const maxAllowedQty = Math.max(1, inwardStat?.pendingInward ?? 1);
+      {/* Log / Edit Inward Modal */}
+      {inwardModal && (() => {
+        const inwardStat = lineStatMap.get(inwardModal.line.id);
+        const batchOtherRecd =
+          inwardModal.mode === "edit" && inwardModal.batch
+            ? Math.max(0, (inwardStat?.recd ?? 0) - Number(inwardModal.batch.received_qty ?? 0))
+            : inwardStat?.recd ?? 0;
+        const maxAllowedQty = Math.max(
+          1,
+          (inwardStat?.ordered ?? Number(inwardModal.line.ksb_ordered_qty ?? 1)) - batchOtherRecd
+        );
         return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
-          <form
-            onSubmit={handleSaveInward}
-            className="w-full max-w-5xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-8 text-xs max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Log Inward — {inwardLine.component?.name} ({inwardLine.component?.size_label})
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  PO {po.ksb_po_no} · Item {inwardLine.line_item_no} · Ordered:{" "}
-                  <strong>{inwardStat?.ordered ?? inwardLine.ksb_ordered_qty}</strong> · Recd:{" "}
-                  <strong>{inwardStat?.recd ?? 0}</strong> · Pending:{" "}
-                  <strong className="text-blue-700">{inwardStat?.pendingInward ?? 0}</strong>
-                </p>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-hidden">
+            <form
+              onSubmit={handleSaveInward}
+              className="w-full max-w-5xl rounded-xl bg-white shadow-xl flex flex-col max-h-[90vh] overflow-hidden text-xs"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 shrink-0">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {inwardModal.mode === "edit" ? "Edit Inward Batch" : "Log Inward"} —{" "}
+                    {inwardModal.line.component?.name} ({inwardModal.line.component?.size_label})
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    PO {po.ksb_po_no} · Item {inwardModal.line.line_item_no} · Ordered:{" "}
+                    <strong>{inwardStat?.ordered ?? inwardModal.line.ksb_ordered_qty}</strong> · Recd:{" "}
+                    <strong>{inwardStat?.recd ?? 0}</strong> ·{" "}
+                    {inwardModal.mode === "edit" ? (
+                      <>
+                        Batch Max: <strong className="text-blue-700">{maxAllowedQty}</strong>
+                      </>
+                    ) : (
+                      <>
+                        Pending: <strong className="text-blue-700">{inwardStat?.pendingInward ?? 0}</strong>
+                      </>
+                    )}
+                  </p>
+                </div>
+                <button type="button" onClick={() => setInwardModal(null)}>
+                  <X className="h-4 w-4 text-slate-500" />
+                </button>
               </div>
-              <button type="button" onClick={() => setInwardLine(null)}>
-                <X className="h-4 w-4 text-slate-500" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Inward Challan No. *
-                </label>
-                <input
-                  required
-                  value={inwardForm.inward_challan_no}
-                  onChange={(e) =>
-                    setInwardForm((p) => ({ ...p, inward_challan_no: e.target.value }))
-                  }
-                  placeholder="KSB/DC/1042"
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Received Date *</label>
-                <input
-                  required
-                  type="date"
-                  value={inwardForm.received_date}
-                  onChange={(e) => setInwardForm((p) => ({ ...p, received_date: e.target.value }))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Qty * (max {maxAllowedQty})
-                </label>
-                <input
-                  required
-                  type="number"
-                  min={1}
-                  max={maxAllowedQty}
-                  value={inwardForm.qty}
-                  onChange={(e) => {
-                    const q = Math.max(1, Math.min(maxAllowedQty, Number(e.target.value) || 1));
-                    setInwardForm((p) => ({ ...p, qty: q }));
-                    setPieceDrafts(
-                      buildDrafts(inwardForm.start_sr_no, q, inwardForm.default_heat, inwardLine)
-                    );
-                  }}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Starting Sr. No. *</label>
-                <input
-                  value={inwardForm.start_sr_no}
-                  onChange={(e) => {
-                    setInwardForm((p) => ({ ...p, start_sr_no: e.target.value }));
-                    setPieceDrafts(
-                      buildDrafts(
-                        e.target.value,
-                        inwardForm.qty,
-                        inwardForm.default_heat,
-                        inwardLine
-                      )
-                    );
-                  }}
-                  placeholder="Enter start Sr. No. (e.g. 064)"
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Default Heat Code</label>
-                <input
-                  value={inwardForm.default_heat}
-                  onChange={(e) => {
-                    setInwardForm((p) => ({ ...p, default_heat: e.target.value }));
-                    setPieceDrafts(
-                      buildDrafts(inwardForm.start_sr_no, inwardForm.qty, e.target.value, inwardLine)
-                    );
-                  }}
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </div>
-            </div>
 
-            <InwardRegisterFields value={registerMeta} onChange={setRegisterMeta} />
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              <InlineInwardSection
+                draft={inwardModal.draft}
+                onChange={(next) =>
+                  setInwardModal((prev) => (prev ? { ...prev, draft: next } : null))
+                }
+                flowType={po.flow_type}
+                poNo={po.ksb_po_no}
+                maxQty={maxAllowedQty}
+                existingCount={inwardStat?.linePieces.length ?? 0}
+                allowToggle={false}
+                title={
+                  inwardModal.mode === "edit"
+                    ? "Edit Inward Batch, Common Register Fields & Castings"
+                    : "Log Inward & Assign Job Sr. Nos."
+                }
+              />
+              </div>
 
-            <div className="max-h-56 overflow-y-auto rounded border border-slate-200">
-              <table className="w-full text-left border-collapse">
-                <thead className="bg-slate-50 border-b border-slate-200">
-                  <tr>
-                    <th className="py-1.5 px-2.5">Job Sr. No.</th>
-                    <th className="py-1.5 px-2.5">Heat Code</th>
-                    <th className="py-1.5 px-2.5">PO Ref</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {pieceDrafts.map((pd, i) => (
-                    <tr key={i}>
-                      <td className="py-1 px-2.5">
-                        <input
-                          required
-                          value={pd.jai_serial_no}
-                          onChange={(e) =>
-                            setPieceDrafts((prev) =>
-                              prev.map((x, idx) =>
-                                idx === i ? { ...x, jai_serial_no: e.target.value } : x
-                              )
-                            )
-                          }
-                          className="w-24 rounded border border-slate-300 px-2 py-1 font-mono"
-                        />
-                      </td>
-                      <td className="py-1 px-2.5">
-                        <input
-                          required
-                          value={pd.heat_no}
-                          onChange={(e) =>
-                            setPieceDrafts((prev) =>
-                              prev.map((x, idx) =>
-                                idx === i ? { ...x, heat_no: e.target.value } : x
-                              )
-                            )
-                          }
-                          className="w-28 rounded border border-slate-300 px-2 py-1 font-mono"
-                        />
-                      </td>
-                      <td className="py-1 px-2.5 font-mono text-slate-600">{pd.po_piece_ref}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => setInwardLine(null)}
-                className="rounded border border-slate-300 px-3.5 py-2"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isPending}
-                className="rounded bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-              >
-                {isPending ? "Saving..." : "Save Inward Batch & Pieces"}
-              </button>
-            </div>
-          </form>
-        </div>
+              <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50/70 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setInwardModal(null)}
+                  className="rounded border border-slate-300 px-3.5 py-2"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="rounded bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {isPending
+                    ? "Saving..."
+                    : inwardModal.mode === "edit"
+                    ? "Save Inward Changes"
+                    : "Save Inward Batch & Pieces"}
+                </button>
+              </div>
+            </form>
+          </div>
         );
       })()}
       {registerModalOpen && (

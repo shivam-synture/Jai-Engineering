@@ -19,6 +19,7 @@ export interface InwardRegisterMeta {
   flange_details: string;
   drawing_no: string;
   sub_machining_drg: string;
+  execution_formula_note: string;
   connection_drilling: string;
   in_code: string;
   material: string;
@@ -53,6 +54,7 @@ export function buildInitialRegisterMeta(src: {
   drawingNo?: string | null;
   drawingRev?: string | null;
   subMachiningDrg?: string | null;
+  executionFormulaNote?: string | null;
   connectionDrilling?: string[] | null;
   inCode?: string | null;
   material?: string | null;
@@ -116,6 +118,7 @@ export function buildInitialRegisterMeta(src: {
     flange_details: src.flangeDetails ?? "",
     drawing_no: drg,
     sub_machining_drg: src.subMachiningDrg ?? "",
+    execution_formula_note: src.executionFormulaNote ?? "",
     connection_drilling: isVolute ? (src.connectionDrilling ?? []).join(", ") : "",
     in_code: src.inCode ?? "",
     material: src.material ?? "",
@@ -161,6 +164,7 @@ const FIELDS: {
   { key: "flange_details", label: "Flange Details", group: "CORE" },
   { key: "drawing_no", label: "Drawing No.", group: "CORE" },
   { key: "sub_machining_drg", label: "Sub Machining / Addl. Exe. Drg", group: "CORE" },
+  { key: "execution_formula_note", label: "Composite Execution Formula / Drawing Notes", group: "CORE" },
   { key: "in_code", label: "IN Code", group: "CORE" },
   { key: "material", label: "Material", group: "CORE" },
   { key: "quality_class", label: "Class", group: "CORE" },
