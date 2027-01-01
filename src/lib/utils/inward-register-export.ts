@@ -182,13 +182,13 @@ export const INWARD_REGISTER_COLUMNS: RegisterColumnDef[] = [
     minWidth: 11,
   },
   { key: "qualityClass", header: "CLASS", align: "center", minWidth: 9 },
-  { key: "rate", header: "RATE", align: "right", isNumeric: true, isCurrency: true, minWidth: 11, alwaysKeep: true },
-  { key: "qtyReceived", header: "QTY RECEIVED", align: "right", isNumeric: true, minWidth: 12, alwaysKeep: true },
-  { key: "qtyDespatch", header: "QTY DESPATCH", align: "right", isNumeric: true, minWidth: 12, alwaysKeep: true },
-  { key: "balQty", header: "BAL QTY", align: "right", isNumeric: true, minWidth: 11, alwaysKeep: true },
-  { key: "amountReceived", header: "AMOUNT RECEIVED", align: "right", isNumeric: true, isCurrency: true, minWidth: 15, alwaysKeep: true },
-  { key: "amountDispatched", header: "AMOUNT DISPATCHED", align: "right", isNumeric: true, isCurrency: true, minWidth: 15, alwaysKeep: true },
-  { key: "balanceAmount", header: "BALANCE AMOUNT", align: "right", isNumeric: true, isCurrency: true, minWidth: 15, alwaysKeep: true },
+  { key: "rate", header: "RATE", align: "right", isNumeric: true, isCurrency: true, minWidth: 11 },
+  { key: "qtyReceived", header: "QTY RECEIVED", align: "right", isNumeric: true, minWidth: 12 },
+  { key: "qtyDespatch", header: "QTY DESPATCH", align: "right", isNumeric: true, minWidth: 12 },
+  { key: "balQty", header: "BAL QTY", align: "right", isNumeric: true, minWidth: 11 },
+  { key: "amountReceived", header: "AMOUNT RECEIVED", align: "right", isNumeric: true, isCurrency: true, minWidth: 15 },
+  { key: "amountDispatched", header: "AMOUNT DISPATCHED", align: "right", isNumeric: true, isCurrency: true, minWidth: 15 },
+  { key: "balanceAmount", header: "BALANCE AMOUNT", align: "right", isNumeric: true, isCurrency: true, minWidth: 15 },
   { key: "priority", header: "PRIORITY", align: "center", minWidth: 10 },
   { key: "wearRingSize", header: "WEAR RING SIZE", align: "center", minWidth: 15 },
   { key: "wrAvailability", header: "WR AVAILABILITY", align: "center", minWidth: 13 },
@@ -255,6 +255,67 @@ export function hasColumnData(
  * Returns only columns that either are always-keep operational/financial
  * columns or contain at least one non-empty, component-relevant value across rows.
  */
+/**
+ * Relative column width weight used to fit all active columns across A4 landscape
+ * without horizontal scrolling or clipped right-hand columns.
+ */
+export function getRegisterColumnWeight(col: RegisterColumnDef): number {
+  switch (col.key) {
+    case "srNo":
+      return 3.5;
+    case "company":
+    case "plant":
+    case "qualityClass":
+    case "size":
+    case "dnSize":
+    case "wrAvailability":
+    case "throttleAvailability":
+    case "status":
+      return 5.5;
+    case "qtyReceived":
+    case "qtyDespatch":
+    case "balQty":
+    case "priority":
+    case "noOfHoles":
+    case "drillDist":
+    case "hgNoOfHoles":
+    case "hgBoreDia":
+      return 5.5;
+    case "heatNo":
+    case "rtNo":
+    case "material":
+    case "date":
+    case "rate":
+    case "ksbDespatchMonth":
+    case "connectionDrilling":
+    case "taperSize":
+    case "throttleFitment":
+      return 6.8;
+    case "rawCode":
+    case "inCode":
+    case "wrInCode":
+    case "throttleInCode":
+    case "poNo":
+    case "wearRingSize":
+      return 8;
+    case "amountReceived":
+    case "amountDispatched":
+    case "balanceAmount":
+      return 8.5;
+    case "drawingNo":
+    case "flangeDetails":
+      return 10.5;
+    case "description":
+    case "subMachiningDrg":
+    case "executionFormulaNote":
+    case "dispatchDetails":
+    case "remark":
+      return 13.5;
+    default:
+      return 7;
+  }
+}
+
 export function selectActiveRegisterColumns(
   rows: CommonInwardRegisterRow[],
   hideEmptyColumns = true

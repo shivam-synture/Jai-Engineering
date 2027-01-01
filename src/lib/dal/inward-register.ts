@@ -15,6 +15,7 @@ export interface InwardRegisterFilter {
   status?: "ALL" | "PENDING" | "DISP";
   fromDate?: string;
   toDate?: string;
+  batchIds?: string[];
 }
 
 interface RawChallanInfo {
@@ -463,6 +464,14 @@ export async function getCommonInwardRegisterRows(
       status: derivedStatus,
       remark: cleanRegisterValue(meta.remark) ?? cleanRegisterValue(line.remarks),
     });
+  }
+
+  if (filter.batchIds && filter.batchIds.length > 0) {
+    const allowed = new Set(filter.batchIds);
+    const filtered = rows
+      .filter((r) => allowed.has(r.batchId))
+      .map((r, idx) => ({ ...r, srNo: idx + 1 }));
+    return filtered;
   }
 
   return rows;

@@ -37,6 +37,11 @@ export async function GET(request: Request) {
     statusParam === "PENDING" || statusParam === "DISP" ? statusParam : "ALL";
   const fromDate = searchParams.get("fromDate") || undefined;
   const toDate = searchParams.get("toDate") || undefined;
+  const batchIdsParam = searchParams.get("batchIds") || "";
+  const batchIds = batchIdsParam
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
   const hideEmpty = searchParams.get("hideEmpty") !== "0";
   const format = searchParams.get("format") || "xlsx";
 
@@ -46,6 +51,7 @@ export async function GET(request: Request) {
     status: statusFilter,
     fromDate,
     toDate,
+    batchIds: batchIds.length > 0 ? batchIds : undefined,
   });
 
   if (format === "json") {

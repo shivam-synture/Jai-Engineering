@@ -8,12 +8,14 @@ export function PrintFrame({
   title,
   onClose,
   orientation = "portrait",
+  fitToScreen = false,
   children,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   orientation?: "portrait" | "landscape";
+  fitToScreen?: boolean;
   children: React.ReactNode;
 }) {
   if (!open || typeof document === "undefined") return null;
@@ -26,7 +28,11 @@ export function PrintFrame({
       )}
       <div
         className={`print-dialog w-full rounded-lg bg-white shadow-xl border border-slate-300 flex flex-col max-h-[92vh] overflow-hidden print:max-h-none print:overflow-visible ${
-          isLandscape ? "print-dialog-landscape max-w-[308mm]" : "max-w-[222mm]"
+          isLandscape
+            ? fitToScreen
+              ? "print-dialog-landscape max-w-[96vw] xl:max-w-[308mm]"
+              : "print-dialog-landscape max-w-[308mm]"
+            : "max-w-[222mm]"
         }`}
       >
         <div className="no-print flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3 shrink-0">
@@ -49,11 +55,17 @@ export function PrintFrame({
             </button>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto overflow-x-auto print:overflow-visible">
+        <div
+          className={`flex-1 overflow-y-auto print:overflow-visible ${
+            fitToScreen ? "overflow-x-hidden" : "overflow-x-auto"
+          }`}
+        >
           <div
             className={`print-sheet bg-white text-slate-900 box-border mx-auto ${
               isLandscape
-                ? "print-sheet-landscape w-full min-w-[277mm] sm:w-[297mm] min-h-[210mm] p-[8mm] sm:p-[10mm]"
+                ? fitToScreen
+                  ? "print-sheet-landscape w-full p-4 sm:p-[7mm] min-h-[210mm] print:w-[297mm]"
+                  : "print-sheet-landscape w-full min-w-[277mm] sm:w-[297mm] min-h-[210mm] p-[8mm] sm:p-[10mm]"
                 : "w-full sm:w-[210mm] min-h-[297mm] p-[10mm] sm:p-[12mm]"
             }`}
           >
