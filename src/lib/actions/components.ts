@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { requireAuthorizedStaff } from "@/lib/dal/auth";
@@ -173,8 +173,10 @@ export async function createComponentAction(
 
   try {
     const created = await insertSingleComponentTx(supabase, parsed.data, actorId);
+    updateTag("catalog-components");
     revalidatePath("/dashboard/components");
     revalidatePath("/dashboard");
+    revalidatePath("/dashboard/orders");
     return { ok: true, data: created };
   } catch (e) {
     return { ok: false, error: (e as Error).message };
@@ -221,8 +223,10 @@ export async function createBulkComponentsAction(
       const comp = await insertSingleComponentTx(supabase, item, actorId);
       createdIds.push(comp.id);
     }
+    updateTag("catalog-components");
     revalidatePath("/dashboard/components");
     revalidatePath("/dashboard");
+    revalidatePath("/dashboard/orders");
     return { ok: true, data: { createdCount: createdIds.length, ids: createdIds } };
   } catch (e) {
     // Clean up partial batch if failure occurred mid-batch
@@ -308,8 +312,10 @@ export async function updateComponentAction(
     if (pErr) return { ok: false, error: pErr.message };
   }
 
+  updateTag("catalog-components");
   revalidatePath("/dashboard/components");
   revalidatePath(`/dashboard/components/${id}`);
+  revalidatePath("/dashboard/orders");
   return { ok: true, data: updated as ComponentRecord };
 }
 
@@ -329,6 +335,8 @@ export async function deleteComponentAction(id: string): Promise<ActionResult> {
   const { error } = await supabase.from("components").delete().eq("id", id);
   if (error) return { ok: false, error: formatComponentDbError(error) };
 
+  updateTag("catalog-components");
   revalidatePath("/dashboard/components");
+  revalidatePath("/dashboard/orders");
   return { ok: true };
 }

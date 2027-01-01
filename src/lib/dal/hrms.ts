@@ -1,5 +1,7 @@
 import "server-only";
+import { cacheLife, cacheTag } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import {
   decodeSalaryNotesAndExtra,
@@ -116,10 +118,28 @@ export interface BirthdayWorker {
   date_of_birth: string;
 }
 
+async function fetchCachedActiveWorkerMeta(): Promise<
+  (BirthdayWorker & { is_active: boolean; deleted_at: string | null })[]
+> {
+  "use cache";
+  cacheTag("hrms-workers");
+  cacheLife("hours");
+
+  const admin = createSupabaseAdminClient();
+  if (!admin) return [];
+
+  const { data } = await admin
+    .from("workers")
+    .select("id, worker_code, full_name, designation, assigned_machine, date_of_birth, is_active, deleted_at")
+    .eq("is_active", true)
+    .is("deleted_at", null)
+    .order("full_name", { ascending: true });
+
+  return (data ?? []) as (BirthdayWorker & { is_active: boolean; deleted_at: string | null })[];
+}
+
 export async function getTodayBirthdayWorkers(): Promise<BirthdayWorker[]> {
   if (!isSupabaseConfigured()) return [];
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) return [];
 
   // Current IST (Asia/Kolkata) MM-DD
   const istParts = new Intl.DateTimeFormat("en-CA", {
@@ -130,6 +150,14 @@ export async function getTodayBirthdayWorkers(): Promise<BirthdayWorker[]> {
   const month = istParts.find((p) => p.type === "month")?.value ?? "";
   const day = istParts.find((p) => p.type === "day")?.value ?? "";
   const mmdd = `${month}-${day}`;
+
+  if (createSupabaseAdminClient()) {
+    const active = await fetchCachedActiveWorkerMeta();
+    return active.filter((w) => w.date_of_birth && w.date_of_birth.slice(5, 10) === mmdd);
+  }
+
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return [];
 
   const { data } = await supabase
     .from("workers")
@@ -152,6 +180,17 @@ export interface OperatorOption {
 
 export async function listActiveOperators(): Promise<OperatorOption[]> {
   if (!isSupabaseConfigured()) return [];
+
+  if (createSupabaseAdminClient()) {
+    const active = await fetchCachedActiveWorkerMeta();
+    return active.map(({ id, worker_code, full_name, assigned_machine }) => ({
+      id,
+      worker_code,
+      full_name,
+      assigned_machine,
+    }));
+  }
+
   const supabase = await createSupabaseServerClient();
   if (!supabase) return [];
 

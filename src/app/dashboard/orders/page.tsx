@@ -8,7 +8,14 @@ import { OrdersClient } from "./OrdersClient";
 async function OrdersContent() {
   await connection();
   const [ops, custRes, allComponents, paramsByComponent] = await Promise.all([
-    getOperationalSummary(),
+    getOperationalSummary({
+      includeCounts: false,
+      includeBalances: true,
+      includeLineDetails: true,
+      includeInstruments: false,
+      includeInwardBatches: true,
+      includePieces: true,
+    }),
     listCustomers(),
     listAllComponentsForSelection(),
     listRegisterParamHints(),

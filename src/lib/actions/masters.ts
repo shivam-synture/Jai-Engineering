@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { requireAuthorizedStaff } from "@/lib/dal/auth";
@@ -8,6 +8,7 @@ import { masterLookupInputSchema } from "@/lib/validation/schemas";
 import type { ActionResult } from "@/types/erp";
 
 function revalidateMasterPaths() {
+  updateTag("master-lookups");
   revalidatePath("/dashboard/masters");
   revalidatePath("/dashboard/components");
   revalidatePath("/dashboard/production");

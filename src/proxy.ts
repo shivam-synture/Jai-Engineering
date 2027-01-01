@@ -25,10 +25,9 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  // Refresh auth token smoothly across Server Components
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // Validate JWT claims locally via cached JWKS (avoids network call per request)
+  const { data } = await supabase.auth.getClaims();
+  const hasUser = Boolean(data?.claims?.sub);
 
   const pathname = request.nextUrl.pathname;
   const isPublicPath =
@@ -37,7 +36,7 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/api/") ||
     pathname.startsWith("/favicon_io/");
 
-  if (!user && !isPublicPath) {
+  if (!hasUser && !isPublicPath) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
     loginUrl.searchParams.set("next", pathname);

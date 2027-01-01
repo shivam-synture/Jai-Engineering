@@ -1,5 +1,7 @@
 import "server-only";
+import { cacheLife, cacheTag } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import type { Customer, CustomerContact } from "@/types/erp";
 
@@ -141,6 +143,27 @@ export const PREVIEW_CUSTOMERS: Customer[] = [
   },
 ];
 
+async function fetchCachedActiveCustomers(): Promise<Customer[]> {
+  "use cache";
+  cacheTag("customers");
+  cacheLife("hours");
+
+  const admin = createSupabaseAdminClient();
+  if (!admin) return [];
+
+  const { data, error } = await admin
+    .from("customers")
+    .select("*, contacts:customer_contacts(*)")
+    .eq("is_active", true)
+    .order("party_type", { ascending: true })
+    .order("short_name", { ascending: true });
+
+  if (error) {
+    throw new Error(`Failed to load customers: ${error.message}`);
+  }
+  return (data ?? []) as Customer[];
+}
+
 export async function listCustomers(filters?: {
   query?: string;
   flowType?: string;
@@ -166,6 +189,22 @@ export async function listCustomers(filters?: {
       );
     }
     return { customers: rows, source: "preview" };
+  }
+
+  const canUseCache =
+    Boolean(createSupabaseAdminClient()) &&
+    !filters?.includeInactive &&
+    !filters?.query;
+
+  if (canUseCache) {
+    let rows = await fetchCachedActiveCustomers();
+    if (filters?.flowType && filters.flowType !== "ALL") {
+      rows = rows.filter((c) => c.flow_type === filters.flowType);
+    }
+    if (filters?.partyType && filters.partyType !== "ALL") {
+      rows = rows.filter((c) => c.party_type === filters.partyType);
+    }
+    return { customers: rows, source: "supabase" };
   }
 
   const supabase = await createSupabaseServerClient();

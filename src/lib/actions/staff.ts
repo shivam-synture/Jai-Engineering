@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { z } from "zod";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { requireAuthorizedStaff } from "@/lib/dal/auth";
@@ -48,6 +48,8 @@ export async function updateStaffRoleAction(
       return { ok: false, error: error.message };
     }
 
+    updateTag("staff-profiles");
+    updateTag(`staff-profile:${parsed.userId}`);
     revalidatePath("/login");
     revalidatePath("/dashboard");
     return { ok: true };

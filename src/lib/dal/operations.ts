@@ -1,5 +1,7 @@
 import "server-only";
+import { cacheLife, cacheTag } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
 export interface PoBalanceRow {
@@ -382,7 +384,55 @@ export interface TaxInvoiceRow {
   } | null;
 }
 
-export async function getOperationalSummary() {
+async function fetchCachedInstruments(): Promise<InstrumentRow[]> {
+  "use cache";
+  cacheTag("instruments");
+  cacheLife("hours");
+
+  const admin = createSupabaseAdminClient();
+  if (!admin) return [];
+
+  const { data } = await admin
+    .from("instruments")
+    .select("*")
+    .order("ident_no", { ascending: true })
+    .limit(60);
+
+  return (data ?? []) as InstrumentRow[];
+}
+
+export async function listInstruments(): Promise<InstrumentRow[]> {
+  if (!isSupabaseConfigured()) return [];
+  if (createSupabaseAdminClient()) {
+    return fetchCachedInstruments();
+  }
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return [];
+  const { data } = await supabase
+    .from("instruments")
+    .select("*")
+    .order("ident_no", { ascending: true })
+    .limit(60);
+  return (data ?? []) as InstrumentRow[];
+}
+
+export interface OperationalSummaryOptions {
+  includeCounts?: boolean;
+  includeBalances?: boolean;
+  includeLineDetails?: boolean;
+  includeInstruments?: boolean;
+  includeInwardBatches?: boolean;
+  includePieces?: boolean;
+}
+
+export async function getOperationalSummary(options?: OperationalSummaryOptions) {
+  const includeCounts = options?.includeCounts ?? true;
+  const includeBalances = options?.includeBalances ?? true;
+  const includeLineDetails = options?.includeLineDetails ?? true;
+  const includeInstruments = options?.includeInstruments ?? true;
+  const includeInwardBatches = options?.includeInwardBatches ?? true;
+  const includePieces = options?.includePieces ?? true;
+
   if (!isSupabaseConfigured()) {
     return {
       source: "preview" as const,
@@ -423,21 +473,28 @@ export async function getOperationalSummary() {
   }
 
   const [
-    { count: custCount },
-    { count: compCount },
-    { data: balances },
-    { data: poLineDetails },
-    { data: instruments },
-    { data: inwardBatches },
-    { data: pieces },
+    custCountRes,
+    compCountRes,
+    balancesRes,
+    poLineDetailsRes,
+    instrumentsList,
+    inwardBatchesRes,
+    piecesRes,
   ] = await Promise.all([
-    supabase.from("customers").select("*", { count: "exact", head: true }).eq("is_active", true),
-    supabase.from("components").select("*", { count: "exact", head: true }).eq("is_active", true),
-    supabase.from("v_po_dual_balance").select("*").order("ksb_required_month", { ascending: true }).limit(100),
-    supabase
-      .from("po_line_items")
-      .select(
-        `
+    includeCounts
+      ? supabase.from("customers").select("*", { count: "exact", head: true }).eq("is_active", true)
+      : Promise.resolve({ count: 0 }),
+    includeCounts
+      ? supabase.from("components").select("*", { count: "exact", head: true }).eq("is_active", true)
+      : Promise.resolve({ count: 0 }),
+    includeBalances
+      ? supabase.from("v_po_dual_balance").select("*").order("ksb_required_month", { ascending: true }).limit(100)
+      : Promise.resolve({ data: [] }),
+    includeLineDetails
+      ? supabase
+          .from("po_line_items")
+          .select(
+            `
         id, purchase_order_id, line_item_no, component_id, variant_id, ksb_ordered_qty,
         unit_rate_inr, ksb_required_month, delivery_date, production_order_no, raw_material_code,
         inspection_info, flange_drg_no, hydro_plan_ref, material_wt_kg, product_code,
@@ -456,22 +513,26 @@ export async function getOperationalSummary() {
           id, material_grade, quality_class, in_code, raw_code, flange_standard
         )
       `
-      )
-      .order("created_at", { ascending: false })
-      .limit(120),
-    supabase.from("instruments").select("*").order("ident_no", { ascending: true }).limit(60),
-    supabase
-      .from("inward_batches")
-      .select(
-        "id, po_line_item_id, inward_challan_no, inward_challan_date, received_date, received_qty, ksb_batch_ref, jsons_dc_no, jsons_dc_date, goods_value_inr, nature_of_processing, expected_duration_days, register_meta"
-      )
-      .order("received_date", { ascending: true })
-      .order("created_at", { ascending: true })
-      .limit(200),
-    supabase
-      .from("casting_pieces")
-      .select(
-        `
+          )
+          .order("created_at", { ascending: false })
+          .limit(120)
+      : Promise.resolve({ data: [] }),
+    includeInstruments ? listInstruments() : Promise.resolve([] as InstrumentRow[]),
+    includeInwardBatches
+      ? supabase
+          .from("inward_batches")
+          .select(
+            "id, po_line_item_id, inward_challan_no, inward_challan_date, received_date, received_qty, ksb_batch_ref, jsons_dc_no, jsons_dc_date, goods_value_inr, nature_of_processing, expected_duration_days, register_meta"
+          )
+          .order("received_date", { ascending: true })
+          .order("created_at", { ascending: true })
+          .limit(200)
+      : Promise.resolve({ data: [] }),
+    includePieces
+      ? supabase
+          .from("casting_pieces")
+          .select(
+            `
         id, inward_batch_id, po_line_item_id, jai_serial_no, heat_no, po_piece_ref, jsons_po_seq_ref,
         current_status, repair_cycle_count, incoming_crack_note, created_at,
         po_line:po_line_items(
@@ -481,14 +542,15 @@ export async function getOperationalSummary() {
           variant:component_variants(id, material_grade, in_code, raw_code, flange_standard)
         )
       `
-      )
-      .order("created_at", { ascending: false })
-      .limit(400),
+          )
+          .order("created_at", { ascending: false })
+          .limit(400)
+      : Promise.resolve({ data: [] }),
   ]);
 
-  const details = (poLineDetails ?? []) as unknown as PoLineDetailRow[];
+  const details = (poLineDetailsRes.data ?? []) as unknown as PoLineDetailRow[];
   const detailOrder = new Map(details.map((d, idx) => [d.id, idx]));
-  const rows = ((balances ?? []) as PoBalanceRow[]).slice().sort((a, b) => {
+  const rows = ((balancesRes.data ?? []) as PoBalanceRow[]).slice().sort((a, b) => {
     const ia = detailOrder.get(a.po_line_item_id) ?? Number.MAX_SAFE_INTEGER;
     const ib = detailOrder.get(b.po_line_item_id) ?? Number.MAX_SAFE_INTEGER;
     return ia - ib;
@@ -501,12 +563,12 @@ export async function getOperationalSummary() {
     source: "supabase" as const,
     poBalances: rows,
     poLineDetails: details,
-    instruments: (instruments ?? []) as InstrumentRow[],
-    inwardBatches: (inwardBatches ?? []) as unknown as InwardBatchDetailRow[],
-    pieces: (pieces ?? []) as unknown as CastingPieceRow[],
+    instruments: instrumentsList,
+    inwardBatches: (inwardBatchesRes.data ?? []) as unknown as InwardBatchDetailRow[],
+    pieces: (piecesRes.data ?? []) as unknown as CastingPieceRow[],
     counts: {
-      customers: custCount ?? 0,
-      components: compCount ?? 0,
+      customers: custCountRes.count ?? 0,
+      components: compCountRes.count ?? 0,
       openPoLines: rows.length,
       balQtyAtJai,
       balFromFoundry,
@@ -629,14 +691,43 @@ export interface ComponentParamRow {
   feature_group: string;
 }
 
+async function fetchCachedComponentParamsByIds(
+  sortedIds: string[]
+): Promise<Record<string, ComponentParamRow[]>> {
+  "use cache";
+  cacheTag("catalog-components");
+  cacheLife("hours");
+
+  const admin = createSupabaseAdminClient();
+  if (!admin || sortedIds.length === 0) return {};
+
+  const { data } = await admin
+    .from("component_inspection_params")
+    .select("id, component_id, seq_no, param_name, instrument_code, nominal_value, spec_text, feature_group")
+    .in("component_id", sortedIds)
+    .order("seq_no", { ascending: true });
+
+  const map: Record<string, ComponentParamRow[]> = {};
+  for (const row of (data ?? []) as ComponentParamRow[]) {
+    if (!map[row.component_id]) map[row.component_id] = [];
+    map[row.component_id].push(row);
+  }
+  return map;
+}
+
 export async function listComponentParamsByIds(
   componentIds: string[]
 ): Promise<Record<string, ComponentParamRow[]>> {
   if (!isSupabaseConfigured() || componentIds.length === 0) return {};
+
+  const unique = Array.from(new Set(componentIds)).sort();
+  if (createSupabaseAdminClient()) {
+    return fetchCachedComponentParamsByIds(unique);
+  }
+
   const supabase = await createSupabaseServerClient();
   if (!supabase) return {};
 
-  const unique = Array.from(new Set(componentIds));
   const { data } = await supabase
     .from("component_inspection_params")
     .select("id, component_id, seq_no, param_name, instrument_code, nominal_value, spec_text, feature_group")
@@ -651,8 +742,35 @@ export async function listComponentParamsByIds(
   return map;
 }
 
+async function fetchCachedRegisterParamHints(): Promise<Record<string, ComponentParamRow[]>> {
+  "use cache";
+  cacheTag("catalog-components");
+  cacheLife("hours");
+
+  const admin = createSupabaseAdminClient();
+  if (!admin) return {};
+
+  const { data } = await admin
+    .from("component_inspection_params")
+    .select("id, component_id, seq_no, param_name, instrument_code, nominal_value, spec_text, feature_group")
+    .or(
+      "param_name.ilike.%wear%ring%,param_name.ilike.%throttl%,param_name.ilike.%no%holes%,param_name.ilike.%bore%dia%,param_name.ilike.%taper%,param_name.ilike.%drill%dist%"
+    )
+    .order("seq_no", { ascending: true });
+
+  const map: Record<string, ComponentParamRow[]> = {};
+  for (const row of (data ?? []) as ComponentParamRow[]) {
+    if (!map[row.component_id]) map[row.component_id] = [];
+    map[row.component_id].push(row);
+  }
+  return map;
+}
+
 export async function listRegisterParamHints(): Promise<Record<string, ComponentParamRow[]>> {
   if (!isSupabaseConfigured()) return {};
+  if (createSupabaseAdminClient()) {
+    return fetchCachedRegisterParamHints();
+  }
   const supabase = await createSupabaseServerClient();
   if (!supabase) return {};
 
@@ -863,7 +981,7 @@ export async function getPurchaseOrderWorkspace(poId: string) {
 
   const [
     { data: lineItems },
-    { data: instruments },
+    instruments,
     allReports,
     allHydro,
     allLpt,
@@ -880,7 +998,7 @@ export async function getPurchaseOrderWorkspace(poId: string) {
       )
       .eq("purchase_order_id", poId)
       .order("line_item_no", { ascending: true }),
-    supabase.from("instruments").select("*").order("ident_no", { ascending: true }).limit(60),
+    listInstruments(),
     listInspectionReports(),
     listHydroCertificates(),
     listLptCertificates(),

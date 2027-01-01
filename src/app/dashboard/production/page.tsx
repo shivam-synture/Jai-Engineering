@@ -14,7 +14,14 @@ import { ProductionClient } from "./ProductionClient";
 async function ProductionContent() {
   await connection();
   const [ops, reports, custRes, poOptions, machineRes, operatorOptions] = await Promise.all([
-    getOperationalSummary(),
+    getOperationalSummary({
+      includeCounts: false,
+      includeBalances: false,
+      includeLineDetails: false,
+      includeInstruments: false,
+      includeInwardBatches: false,
+      includePieces: true,
+    }),
     listInspectionReports(),
     listCustomers(),
     listPurchaseOrderOptions(),

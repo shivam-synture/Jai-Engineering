@@ -1,27 +1,91 @@
 import Image from "next/image";
 import Link from "next/link";
+import { Suspense } from "react";
 import { connection } from "next/server";
 import { getViewerContext } from "@/lib/dal/auth";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { getTodayBirthdayWorkers } from "@/lib/dal/hrms";
 import { SidebarNav } from "./SidebarNav";
 import { BirthdayAlertBanner } from "./BirthdayAlertBanner";
 import { AlertTriangle, CheckCircle2, LogIn, UserCheck } from "lucide-react";
 
-export async function AppShell({ children }: { children: React.ReactNode }) {
-  await connection();
+async function SidebarFooterUser() {
   const viewer = await getViewerContext();
-  const birthdayWorkers =
-    viewer.authenticated && viewer.role === "ADMIN"
-      ? await getTodayBirthdayWorkers()
-      : [];
-
-  if (viewer.configured && !viewer.authenticated) {
+  if (!viewer.configured) {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-center">
-        <main className="mx-auto w-full max-w-2xl px-4 py-8">{children}</main>
+      <Link
+        href="/dashboard/settings/supabase"
+        className="flex items-center gap-2 rounded-md bg-amber-950/60 border border-amber-700/60 px-2.5 py-2 text-amber-200 hover:bg-amber-900/60 transition-colors"
+      >
+        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+        <div className="leading-tight">
+          <div className="font-medium">Preview Mode</div>
+          <div className="text-[11px] text-amber-300/80">Connect Supabase DB →</div>
+        </div>
+      </Link>
+    );
+  }
+  if (viewer.authenticated) {
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-md bg-slate-800/80 px-2.5 py-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 font-medium text-white truncate">
+            <UserCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+            <span className="truncate">{viewer.fullName}</span>
+          </div>
+          <div className="text-[11px] text-slate-400">{viewer.role}</div>
+        </div>
+        <Link
+          href="/login"
+          className="text-[11px] text-slate-300 hover:text-white underline shrink-0"
+        >
+          Account
+        </Link>
       </div>
     );
   }
+  return (
+    <Link
+      href="/login"
+      className="flex items-center gap-2 rounded-md bg-blue-600/20 border border-blue-500/40 px-2.5 py-2 text-blue-200 hover:bg-blue-600/30 transition-colors"
+    >
+      <LogIn className="h-4 w-4 shrink-0" />
+      <div className="leading-tight">
+        <div className="font-medium">Sign In Required</div>
+        <div className="text-[11px] text-blue-300">Open Staff Login →</div>
+      </div>
+    </Link>
+  );
+}
+
+async function TopStatusSlot() {
+  const viewer = await getViewerContext();
+  if (!viewer.authenticated) {
+    return (
+      <div className="bg-blue-50 border-b border-blue-200 px-4 lg:px-8 py-2 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <LogIn className="h-4 w-4 text-blue-600 shrink-0" />
+          <span>
+            <strong>Staff Sign-In Required:</strong> Live Supabase tables are protected by Row-Level Security. Sign in with an active staff account to view &amp; manage Customers, PDI Catalog, Orders, QC &amp; Dispatch.
+          </span>
+        </div>
+        <Link
+          href="/login"
+          className="font-semibold text-blue-800 underline hover:text-blue-600"
+        >
+          Open Staff Login →
+        </Link>
+      </div>
+    );
+  }
+  if (viewer.role !== "ADMIN") return null;
+  const birthdayWorkers = await getTodayBirthdayWorkers();
+  return <BirthdayAlertBanner birthdays={birthdayWorkers} />;
+}
+
+export async function AppShell({ children }: { children: React.ReactNode }) {
+  await connection();
+  const configured = isSupabaseConfigured();
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 text-slate-900">
@@ -52,51 +116,19 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
         <SidebarNav />
 
         <div className="mt-auto shrink-0 p-3 border-t border-slate-800 text-xs">
-          {!viewer.configured ? (
-            <Link
-              href="/dashboard/settings/supabase"
-              className="flex items-center gap-2 rounded-md bg-amber-950/60 border border-amber-700/60 px-2.5 py-2 text-amber-200 hover:bg-amber-900/60 transition-colors"
-            >
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-              <div className="leading-tight">
-                <div className="font-medium">Preview Mode</div>
-                <div className="text-[11px] text-amber-300/80">Connect Supabase DB →</div>
-              </div>
-            </Link>
-          ) : viewer.authenticated ? (
-            <div className="flex items-center justify-between gap-2 rounded-md bg-slate-800/80 px-2.5 py-2">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 font-medium text-white truncate">
-                  <UserCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                  <span className="truncate">{viewer.fullName}</span>
-                </div>
-                <div className="text-[11px] text-slate-400">{viewer.role}</div>
-              </div>
-              <Link
-                href="/login"
-                className="text-[11px] text-slate-300 hover:text-white underline shrink-0"
-              >
-                Account
-              </Link>
-            </div>
-          ) : (
-            <Link
-              href="/login"
-              className="flex items-center gap-2 rounded-md bg-blue-600/20 border border-blue-500/40 px-2.5 py-2 text-blue-200 hover:bg-blue-600/30 transition-colors"
-            >
-              <LogIn className="h-4 w-4 shrink-0" />
-              <div className="leading-tight">
-                <div className="font-medium">Sign In Required</div>
-                <div className="text-[11px] text-blue-300">Open Staff Login →</div>
-              </div>
-            </Link>
-          )}
+          <Suspense
+            fallback={
+              <div className="h-10 rounded-md bg-slate-800/60 animate-pulse" />
+            }
+          >
+            <SidebarFooterUser />
+          </Suspense>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {!viewer.configured ? (
+        {!configured ? (
           <div className="bg-amber-50 border-b border-amber-200 px-4 lg:px-8 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
@@ -124,25 +156,9 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
                 M/s Jai Engineering &amp; Repairing Works · GSTIN: 27AAPFJ7138K1ZQ
               </div>
             </div>
-            {viewer.authenticated && viewer.role === "ADMIN" && (
-              <BirthdayAlertBanner birthdays={birthdayWorkers} />
-            )}
-            {!viewer.authenticated && (
-              <div className="bg-blue-50 border-b border-blue-200 px-4 lg:px-8 py-2 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <LogIn className="h-4 w-4 text-blue-600 shrink-0" />
-                  <span>
-                    <strong>Staff Sign-In Required:</strong> Live Supabase tables are protected by Row-Level Security. Sign in with an active staff account to view &amp; manage Customers, PDI Catalog, Orders, QC &amp; Dispatch.
-                  </span>
-                </div>
-                <Link
-                  href="/login"
-                  className="font-semibold text-blue-800 underline hover:text-blue-600"
-                >
-                  Open Staff Login →
-                </Link>
-              </div>
-            )}
+            <Suspense fallback={null}>
+              <TopStatusSlot />
+            </Suspense>
           </div>
         )}
 

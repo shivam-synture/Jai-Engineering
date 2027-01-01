@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { requireAuthorizedStaff } from "@/lib/dal/auth";
@@ -82,6 +82,7 @@ export async function createCustomerAction(
       }
     }
 
+    updateTag("customers");
     revalidatePath("/dashboard/customers");
     revalidatePath("/dashboard");
     return { ok: true, data: created as Customer };
@@ -157,6 +158,7 @@ export async function updateCustomerAction(
     }
   }
 
+  updateTag("customers");
   revalidatePath("/dashboard/customers");
   revalidatePath(`/dashboard/customers/${id}`);
   revalidatePath("/dashboard");
@@ -186,6 +188,7 @@ export async function toggleCustomerActiveAction(
 
   if (error) return { ok: false, error: formatDbError(error) };
 
+  updateTag("customers");
   revalidatePath("/dashboard/customers");
   return { ok: true };
 }
@@ -206,6 +209,7 @@ export async function deleteCustomerAction(id: string): Promise<ActionResult> {
   const { error } = await supabase.from("customers").delete().eq("id", id);
   if (error) return { ok: false, error: formatDbError(error) };
 
+  updateTag("customers");
   revalidatePath("/dashboard/customers");
   return { ok: true };
 }

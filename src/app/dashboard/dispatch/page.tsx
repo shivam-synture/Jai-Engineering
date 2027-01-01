@@ -11,7 +11,14 @@ import { DispatchClient } from "./DispatchClient";
 async function DispatchContent() {
   await connection();
   const [ops, docs, custRes, poOptions] = await Promise.all([
-    getOperationalSummary(),
+    getOperationalSummary({
+      includeCounts: false,
+      includeBalances: false,
+      includeLineDetails: false,
+      includeInstruments: false,
+      includeInwardBatches: false,
+      includePieces: true,
+    }),
     listDispatchDocuments(),
     listCustomers(),
     listPurchaseOrderOptions(),

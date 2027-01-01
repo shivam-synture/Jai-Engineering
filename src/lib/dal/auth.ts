@@ -1,8 +1,31 @@
 import "server-only";
 import { cache } from "react";
+import { cacheLife, cacheTag } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import type { AppRole, ViewerContext } from "@/types/erp";
+
+async function getCachedProfileById(userId: string): Promise<{
+  full_name: string | null;
+  role: AppRole;
+  is_active: boolean;
+} | null> {
+  "use cache";
+  cacheTag("staff-profiles", `staff-profile:${userId}`);
+  cacheLife("minutes");
+
+  const admin = createSupabaseAdminClient();
+  if (!admin) return null;
+
+  const { data } = await admin
+    .from("user_profiles")
+    .select("full_name, role, is_active")
+    .eq("id", userId)
+    .maybeSingle();
+
+  return data as { full_name: string | null; role: AppRole; is_active: boolean } | null;
+}
 
 export const getViewerContext = cache(async (): Promise<ViewerContext> => {
   if (!isSupabaseConfigured()) {
@@ -28,11 +51,11 @@ export const getViewerContext = cache(async (): Promise<ViewerContext> => {
     };
   }
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { data: claimsData } = await supabase.auth.getClaims();
+  const claims = claimsData?.claims;
+  const userId = claims?.sub ?? null;
 
-  if (!user) {
+  if (!userId) {
     return {
       configured: true,
       authenticated: false,
@@ -43,18 +66,35 @@ export const getViewerContext = cache(async (): Promise<ViewerContext> => {
     };
   }
 
-  const { data: profile } = await supabase
-    .from("user_profiles")
-    .select("full_name, role, is_active")
-    .eq("id", user.id)
-    .maybeSingle();
+  const email = typeof claims?.email === "string" ? claims.email : null;
+  const hasAdmin = Boolean(createSupabaseAdminClient());
+  const profile = hasAdmin
+    ? await getCachedProfileById(userId)
+    : ((
+        await supabase
+          .from("user_profiles")
+          .select("full_name, role, is_active")
+          .eq("id", userId)
+          .maybeSingle()
+      ).data as { full_name: string | null; role: AppRole; is_active: boolean } | null);
+
+  if (profile && profile.is_active === false) {
+    return {
+      configured: true,
+      authenticated: false,
+      userId: null,
+      email: null,
+      fullName: "Inactive Account",
+      role: "OPERATOR",
+    };
+  }
 
   return {
     configured: true,
     authenticated: true,
-    userId: user.id,
-    email: user.email ?? null,
-    fullName: profile?.full_name ?? user.email ?? "Staff User",
+    userId,
+    email,
+    fullName: profile?.full_name ?? email ?? "Staff User",
     role: (profile?.role as AppRole) ?? "OPERATOR",
   };
 });

@@ -17,7 +17,14 @@ async function DashboardOverviewContent() {
   await connection();
   const [{ customers, source }, ops] = await Promise.all([
     listCustomers(),
-    getOperationalSummary(),
+    getOperationalSummary({
+      includeCounts: true,
+      includeBalances: true,
+      includeLineDetails: false,
+      includeInstruments: false,
+      includeInwardBatches: false,
+      includePieces: false,
+    }),
   ]);
 
   const directCount = customers.filter((c) => c.flow_type === "DIRECT").length;

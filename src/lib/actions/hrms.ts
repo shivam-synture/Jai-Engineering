@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { requireAuthorizedStaff } from "@/lib/dal/auth";
@@ -33,6 +33,7 @@ import {
 } from "@/lib/utils/salary-calc";
 
 function revalidateHrms() {
+  updateTag("hrms-workers");
   revalidatePath("/dashboard/hrms");
   revalidatePath("/dashboard");
 }

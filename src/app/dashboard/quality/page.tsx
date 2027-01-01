@@ -14,7 +14,14 @@ import { QualityClient } from "./QualityClient";
 async function QualityContent() {
   await connection();
   const [ops, reports, hydroCerts, lptCerts, custRes, poOptions] = await Promise.all([
-    getOperationalSummary(),
+    getOperationalSummary({
+      includeCounts: false,
+      includeBalances: false,
+      includeLineDetails: false,
+      includeInstruments: true,
+      includeInwardBatches: false,
+      includePieces: true,
+    }),
     listInspectionReports(),
     listHydroCertificates(),
     listLptCertificates(),
