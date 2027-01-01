@@ -92,8 +92,8 @@ type EnrichedLineItem = PoLineDetailRow & {
 interface InwardBatchSummary {
   id: string;
   po_line_item_id: string;
-  inward_challan_no: string;
-  inward_challan_date: string;
+  inward_challan_no: string | null;
+  inward_challan_date: string | null;
   received_date: string;
   received_qty: number;
   ksb_batch_ref: string | null;
@@ -178,7 +178,8 @@ export function PoWorkspaceClient({
     unit_rate_inr: String(firstVar?.job_work_rate_inr ?? 0),
     production_order_no: "",
     raw_material_code: firstVar?.raw_code ?? "",
-    hydro_plan_ref: firstComp?.hydro_test_plan ?? "QN 10439 & IT 02176 C REV. 4",
+    hydro_plan_ref: firstComp?.hydro_test_plan ?? "",
+    flange_standard_override: firstVar?.flange_standard ?? "",
     delivery_date: "",
     product_code: "",
     jsons_po_seq_no: "",
@@ -188,8 +189,6 @@ export function PoWorkspaceClient({
   // Inward modal for a specific PO Component
   const [inwardLine, setInwardLine] = useState<EnrichedLineItem | null>(null);
   const [inwardForm, setInwardForm] = useState({
-    inward_challan_no: "",
-    inward_challan_date: new Date().toISOString().slice(0, 10),
     received_date: new Date().toISOString().slice(0, 10),
     ksb_batch_ref: "",
     jsons_dc_no: "",
@@ -263,8 +262,6 @@ export function PoWorkspaceClient({
     const qty = remaining;
     setInwardLine(line);
     setInwardForm({
-      inward_challan_no: "",
-      inward_challan_date: new Date().toISOString().slice(0, 10),
       received_date: new Date().toISOString().slice(0, 10),
       ksb_batch_ref: "",
       jsons_dc_no: "",
@@ -287,6 +284,7 @@ export function PoWorkspaceClient({
         drawingNo: line.component?.base_drawing_no,
         drawingRev: line.component?.drawing_rev,
         subMachiningDrg: line.component?.execution_drawing_no,
+        executionFormulaNote: line.component?.execution_formula_note,
         connectionDrilling: line.component?.connection_drilling_opts,
         inCode: line.variant?.in_code,
         material: line.variant?.material_grade,
@@ -359,8 +357,6 @@ export function PoWorkspaceClient({
     startTransition(async () => {
       const res = await logInwardBatchAction({
         po_line_item_id: inwardLine.id,
-        inward_challan_no: inwardForm.inward_challan_no,
-        inward_challan_date: inwardForm.inward_challan_date,
         received_date: inwardForm.received_date,
         ksb_batch_ref: inwardForm.ksb_batch_ref || null,
         jsons_dc_no: inwardForm.jsons_dc_no || null,
@@ -958,7 +954,8 @@ export function PoWorkspaceClient({
                       variant_id: v?.id ?? "",
                       unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
                       raw_material_code: v?.raw_code ?? "",
-                      hydro_plan_ref: comp?.hydro_test_plan ?? p.hydro_plan_ref,
+                      hydro_plan_ref: comp?.hydro_test_plan ?? "",
+                      flange_standard_override: v?.flange_standard ?? "",
                     }));
                   }}
                 />
@@ -974,7 +971,8 @@ export function PoWorkspaceClient({
                       ...p,
                       variant_id: e.target.value,
                       unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
-                      raw_material_code: v?.raw_code ?? p.raw_material_code,
+                      raw_material_code: v?.raw_code ?? "",
+                      flange_standard_override: v?.flange_standard ?? "",
                     }));
                   }}
                   className="w-full rounded border border-slate-300 px-2.5 py-2"
@@ -1056,21 +1054,7 @@ export function PoWorkspaceClient({
                 <X className="h-4 w-4 text-slate-500" />
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Inward Challan No. *
-                </label>
-                <input
-                  required
-                  value={inwardForm.inward_challan_no}
-                  onChange={(e) =>
-                    setInwardForm((p) => ({ ...p, inward_challan_no: e.target.value }))
-                  }
-                  placeholder="KSB/DC/1042"
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Received Date *</label>
                 <input

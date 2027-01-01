@@ -3,7 +3,7 @@ export interface CommonInwardRegisterRow {
   poId: string;
   poLineItemId: string;
   flowType: "DIRECT" | "FOUNDRY_MEDIATED";
-  inwardChallanNo: string;
+  inwardChallanNo: string | null;
   receivedDate: string;
   srNo: number;
   company: string | null;
@@ -20,6 +20,7 @@ export interface CommonInwardRegisterRow {
   flangeDetails: string | null;
   drawingNo: string | null;
   subMachiningDrg: string | null;
+  executionFormulaNote: string | null;
   connectionDrilling: string | null;
   inCode: string | null;
   material: string | null;
@@ -79,7 +80,6 @@ const PLACEHOLDER_TOKENS = new Set([
   "none",
   "nil",
   "null",
-  "xyz",
 ]);
 
 /**
@@ -140,6 +140,13 @@ export const INWARD_REGISTER_COLUMNS: RegisterColumnDef[] = [
   {
     key: "subMachiningDrg",
     header: "SUB MACHINING DRG / ADDITIONAL EXE. DRG.",
+    align: "left",
+    minWidth: 24,
+    maxWidth: 42,
+  },
+  {
+    key: "executionFormulaNote",
+    header: "COMPOSITE EXECUTION FORMULA / DRAWING NOTES",
     align: "left",
     minWidth: 24,
     maxWidth: 42,

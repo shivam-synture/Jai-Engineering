@@ -97,25 +97,25 @@ export function ProductionClient({
   const blankCandidates = (
     activePo
       ? activePo.lines.map((l) => ({
-          ...l,
-          poNo: activePo.ksb_po_no,
-          customerName: activePo.end_oem_name || activePo.customer_name,
-          flowType: activePo.flow_type,
-        }))
+        ...l,
+        poNo: activePo.ksb_po_no,
+        customerName: activePo.end_oem_name || activePo.customer_name,
+        flowType: activePo.flow_type,
+      }))
       : poOptions
-          .filter((po) => {
-            if (track === "KSB") return po.flow_type === "DIRECT";
-            if (track === "JSONS") return po.flow_type === "FOUNDRY_MEDIATED";
-            return true;
-          })
-          .flatMap((po) =>
-            po.lines.map((l) => ({
-              ...l,
-              poNo: po.ksb_po_no,
-              customerName: po.end_oem_name || po.customer_name,
-              flowType: po.flow_type,
-            }))
-          )
+        .filter((po) => {
+          if (track === "KSB") return po.flow_type === "DIRECT";
+          if (track === "JSONS") return po.flow_type === "FOUNDRY_MEDIATED";
+          return true;
+        })
+        .flatMap((po) =>
+          po.lines.map((l) => ({
+            ...l,
+            poNo: po.ksb_po_no,
+            customerName: po.end_oem_name || po.customer_name,
+            flowType: po.flow_type,
+          }))
+        )
   );
   const selectedBlankLine =
     blankCandidates.find((l) => l.po_line_item_id === (blankLineId || selectedPoLineId)) ??
@@ -466,7 +466,7 @@ export function ProductionClient({
                       <strong>Matl:</strong>{" "}
                       {selectedPiece.po_line?.variant?.material_grade ?? "FG260"} ·{" "}
                       <strong>Flange:</strong>{" "}
-                      {selectedPiece.po_line?.variant?.flange_standard ?? "ASME B16.5 CL 150 RF"}
+                      {selectedPiece.po_line?.variant?.flange_standard ?? " "}
                     </div>
                   )}
                 </div>

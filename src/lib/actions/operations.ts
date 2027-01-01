@@ -374,8 +374,8 @@ export async function logInwardBatchAction(
     .from("inward_batches")
     .insert({
       po_line_item_id: d.po_line_item_id,
-      inward_challan_no: d.inward_challan_no,
-      inward_challan_date: d.inward_challan_date,
+      inward_challan_no: d.inward_challan_no || null,
+      inward_challan_date: d.inward_challan_date || null,
       received_date: d.received_date,
       received_qty: d.pieces.length,
       ksb_batch_ref: d.ksb_batch_ref || null,

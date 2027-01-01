@@ -233,8 +233,8 @@ export const inwardPieceItemSchema = z.object({
 
 export const inwardBatchCreateSchema = z.object({
   po_line_item_id: z.string().uuid("Select PO Line Item"),
-  inward_challan_no: z.string().trim().min(1, "Inward Challan No required").max(80),
-  inward_challan_date: z.string().min(4, "Inward Challan Date required"),
+  inward_challan_no: z.string().trim().max(80).optional().nullable(),
+  inward_challan_date: z.string().optional().nullable(),
   received_date: z.string().min(4, "Received Date required"),
   ksb_batch_ref: z.string().trim().max(48).optional().nullable(),
   jsons_dc_no: z.string().trim().max(60).optional().nullable(),

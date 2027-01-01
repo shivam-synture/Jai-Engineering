@@ -70,6 +70,7 @@ export interface PoLineDetailRow {
     base_drawing_no: string;
     drawing_rev: string | null;
     execution_drawing_no?: string | null;
+    execution_formula_note?: string | null;
     connection_drilling_opts?: string[] | null;
     stage_taper_spec?: string | null;
     stage_drill_holes?: number | null;
@@ -428,7 +429,7 @@ export async function getOperationalSummary() {
         ),
         component:components(
           id, name, size_label, base_drawing_no, drawing_rev, execution_drawing_no,
-          connection_drilling_opts, stage_taper_spec, stage_drill_holes, stage_drill_dist_mm,
+          execution_formula_note, connection_drilling_opts, stage_taper_spec, stage_drill_holes, stage_drill_dist_mm,
           default_quality_class, requires_wr, wr_size_spec, wr_in_code,
           requires_throttle, throttle_spec, throttle_in_code, hg_no_of_holes, hg_bore_dia
         ),
@@ -824,7 +825,7 @@ export async function getPurchaseOrderWorkspace(poId: string) {
       .select(
         `
         *,
-        component:components(id, name, size_label, base_drawing_no, drawing_rev, execution_drawing_no, connection_drilling_opts, stage_taper_spec, stage_drill_holes, stage_drill_dist_mm, default_quality_class, requires_wr, wr_size_spec, wr_in_code, requires_throttle, throttle_spec, throttle_in_code, hg_no_of_holes, hg_bore_dia, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
+        component:components(id, name, size_label, base_drawing_no, drawing_rev, execution_drawing_no, execution_formula_note, connection_drilling_opts, stage_taper_spec, stage_drill_holes, stage_drill_dist_mm, default_quality_class, requires_wr, wr_size_spec, wr_in_code, requires_throttle, throttle_spec, throttle_in_code, hg_no_of_holes, hg_bore_dia, pdi_format_code, inpir_format_code, hydro_test_plan, hydro_hold_minutes),
         variant:component_variants(id, material_grade, quality_class, in_code, raw_code, flange_standard, job_work_rate_inr)
       `
       )
@@ -973,8 +974,8 @@ export async function getPurchaseOrderWorkspace(poId: string) {
     inwardBatches: (inwardBatches ?? []) as {
       id: string;
       po_line_item_id: string;
-      inward_challan_no: string;
-      inward_challan_date: string;
+      inward_challan_no: string | null;
+      inward_challan_date: string | null;
       received_date: string;
       received_qty: number;
       ksb_batch_ref: string | null;

@@ -150,7 +150,11 @@ export async function buildCommonInwardRegisterWorkbook(
   rows.forEach((r, rIdx) => {
     const rowNum = firstDataRow + rIdx;
     const xlRow = sheet.getRow(rowNum);
-    xlRow.height = r.subMachiningDrg && r.subMachiningDrg.length > 50 ? 34 : 21;
+    xlRow.height =
+      (r.subMachiningDrg && r.subMachiningDrg.length > 50) ||
+      (r.executionFormulaNote && r.executionFormulaNote.length > 50)
+        ? 34
+        : 21;
 
     activeCols.forEach((col, cIdx) => {
       const cell = xlRow.getCell(cIdx + 1);

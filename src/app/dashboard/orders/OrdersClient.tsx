@@ -135,16 +135,16 @@ export function OrdersClient({
     delivery_date: "",
     production_order_no: "",
     raw_material_code: "",
-    inspection_info: "QN1270137/CL3",
+    inspection_info: "",
     flange_drg_no: "",
-    hydro_plan_ref: "QN 10439 & IT 02176 C REV. 4",
+    hydro_plan_ref: "",
     material_wt_kg: "",
     product_code: "",
     jsons_po_seq_no: "",
     draw_ref_no: "",
     ksb_despatch_month: "",
     flange_confirmed: true,
-    flange_standard_override: "ASME B16.5 CL 150 RF",
+    flange_standard_override: "",
     remarks: "",
   });
 
@@ -160,22 +160,20 @@ export function OrdersClient({
       delivery_date: "",
       production_order_no: "",
       raw_material_code: variant?.raw_code ?? "",
-      inspection_info: "QN1270137/CL3",
+      inspection_info: "",
       flange_drg_no: "",
-      hydro_plan_ref: comp?.hydro_test_plan ?? "QN 10439 & IT 02176 C REV. 4",
+      hydro_plan_ref: comp?.hydro_test_plan ?? "",
       material_wt_kg: "",
       product_code: "",
       jsons_po_seq_no: "",
       draw_ref_no: "",
-      flange_standard_override: variant?.flange_standard ?? "ASME B16.5 CL 150 RF",
+      flange_standard_override: variant?.flange_standard ?? "",
     };
   };
 
   const [poLinesDraft, setPoLinesDraft] = useState<PoLineDraft[]>(() => [makeDefaultLineDraft(0)]);
 
   const [inwardForm, setInwardForm] = useState({
-    inward_challan_no: "",
-    inward_challan_date: new Date().toISOString().slice(0, 10),
     received_date: new Date().toISOString().slice(0, 10),
     ksb_batch_ref: "",
     jsons_dc_no: "",
@@ -253,10 +251,13 @@ export function OrdersClient({
         size: row.size_label,
         despatchMonth: detail?.ksb_despatch_month ?? row.ksb_required_month,
         flangeDetails:
-          row.flange_standard ?? detail?.flange_standard_override ?? detail?.variant?.flange_standard,
+          detail?.flange_standard_override ??
+          detail?.variant?.flange_standard ??
+          row.flange_standard,
         drawingNo: row.base_drawing_no,
         drawingRev: comp?.drawing_rev,
         subMachiningDrg: comp?.execution_drawing_no,
+        executionFormulaNote: comp?.execution_formula_note,
         connectionDrilling: comp?.connection_drilling_opts,
         inCode: row.in_code ?? detail?.variant?.in_code,
         material: row.material_grade ?? detail?.variant?.material_grade,
@@ -312,16 +313,16 @@ export function OrdersClient({
       delivery_date: "",
       production_order_no: "",
       raw_material_code: "",
-      inspection_info: "QN1270137/CL3",
+      inspection_info: "",
       flange_drg_no: "",
-      hydro_plan_ref: "QN 10439 & IT 02176 C REV. 4",
+      hydro_plan_ref: "",
       material_wt_kg: "",
       product_code: "",
       jsons_po_seq_no: "",
       draw_ref_no: "",
       ksb_despatch_month: "",
       flange_confirmed: true,
-      flange_standard_override: "ASME B16.5 CL 150 RF",
+      flange_standard_override: "",
       remarks: "",
     });
     setPoLinesDraft([makeDefaultLineDraft(0)]);
@@ -457,8 +458,6 @@ export function OrdersClient({
     startTransition(async () => {
       const res = await logInwardBatchAction({
         po_line_item_id: inwardTarget.po_line_item_id,
-        inward_challan_no: inwardForm.inward_challan_no,
-        inward_challan_date: inwardForm.inward_challan_date,
         received_date: inwardForm.received_date,
         ksb_batch_ref: inwardForm.ksb_batch_ref || null,
         jsons_dc_no: inwardForm.jsons_dc_no || null,
@@ -827,11 +826,15 @@ export function OrdersClient({
                     value={form.component_id}
                     onChange={(compId) => {
                       const comp = components.find((c) => c.id === compId);
+                      const v = comp?.variants?.[0];
                       setForm((p) => ({
                         ...p,
                         component_id: compId,
-                        variant_id: comp?.variants?.[0]?.id ?? "",
-                        raw_material_code: comp?.variants?.[0]?.raw_code ?? "",
+                        variant_id: v?.id ?? "",
+                        unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
+                        raw_material_code: v?.raw_code ?? "",
+                        hydro_plan_ref: comp?.hydro_test_plan ?? "",
+                        flange_standard_override: v?.flange_standard ?? "",
                       }));
                     }}
                   />
@@ -845,7 +848,9 @@ export function OrdersClient({
                       setForm((p) => ({
                         ...p,
                         variant_id: e.target.value,
-                        raw_material_code: v?.raw_code ?? p.raw_material_code,
+                        unit_rate_inr: String(v?.job_work_rate_inr ?? p.unit_rate_inr),
+                        raw_material_code: v?.raw_code ?? "",
+                        flange_standard_override: v?.flange_standard ?? "",
                       }));
                     }}
                     className="w-full rounded border border-slate-300 px-2.5 py-2"
@@ -1057,9 +1062,8 @@ export function OrdersClient({
                                   variant_id: v?.id ?? "",
                                   unit_rate_inr: String(v?.job_work_rate_inr ?? ln.unit_rate_inr),
                                   raw_material_code: v?.raw_code ?? "",
-                                  hydro_plan_ref: comp?.hydro_test_plan ?? ln.hydro_plan_ref,
-                                  flange_standard_override:
-                                    v?.flange_standard ?? ln.flange_standard_override,
+                                  hydro_plan_ref: comp?.hydro_test_plan ?? "",
+                                  flange_standard_override: v?.flange_standard ?? "",
                                 });
                               }}
                             />
@@ -1075,9 +1079,8 @@ export function OrdersClient({
                                 updateLine({
                                   variant_id: e.target.value,
                                   unit_rate_inr: String(v?.job_work_rate_inr ?? ln.unit_rate_inr),
-                                  raw_material_code: v?.raw_code ?? ln.raw_material_code,
-                                  flange_standard_override:
-                                    v?.flange_standard ?? ln.flange_standard_override,
+                                  raw_material_code: v?.raw_code ?? "",
+                                  flange_standard_override: v?.flange_standard ?? "",
                                 });
                               }}
                               className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
@@ -1310,35 +1313,7 @@ export function OrdersClient({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Inward Challan No. *
-                </label>
-                <input
-                  required
-                  value={inwardForm.inward_challan_no}
-                  onChange={(e) =>
-                    setInwardForm((p) => ({ ...p, inward_challan_no: e.target.value }))
-                  }
-                  placeholder="KSB/CH/102"
-                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Inward Challan Date *
-                </label>
-                <input
-                  required
-                  type="date"
-                  value={inwardForm.inward_challan_date}
-                  onChange={(e) =>
-                    setInwardForm((p) => ({ ...p, inward_challan_date: e.target.value }))
-                  }
-                  className="w-full rounded border border-slate-300 px-2.5 py-2"
-                />
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Received Date *</label>
                 <input
@@ -1442,7 +1417,6 @@ export function OrdersClient({
                         setInwardForm((p) => ({
                           ...p,
                           jsons_dc_no: dc,
-                          inward_challan_no: p.inward_challan_no || dc,
                         }));
                         setPieceDrafts((prev) =>
                           prev.map((x, idx) => ({
